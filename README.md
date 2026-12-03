@@ -2,6 +2,8 @@
 
 # ₿ PayGraph
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24790470.svg)](https://doi.org/10.5281/zenodo.24790470) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 ### Pay Bitcoin cheaper, faster and more privately, without picking how.
 
 PayGraph looks at every way to make a payment (which coins to spend, what fee to bid, on-chain or Lightning, one path or many), predicts how each will go, and picks the best one for *your* priorities.
@@ -291,6 +293,7 @@ If you use PayGraph or its results, please cite:
   author = {Archit Gupta},
   title  = {{PayGraph}: Joint Multi-Objective Optimization of Bitcoin On-Chain and Lightning Payments, Evaluated Against Production Algorithms on Real Data},
   year   = {2026},
+  doi    = {10.5281/zenodo.24790470},
   howpublished = {\url{https://github.com/testing-archit/bitcoin-payment-optimizer}}
 }
 ```

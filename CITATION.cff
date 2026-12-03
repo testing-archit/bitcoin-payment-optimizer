@@ -11,4 +11,4 @@ repository-code: "https://github.com/testing-archit/bitcoin-payment-optimizer"
 version: "1.0.0"
 date-released: "2026-12-03"
 keywords: [bitcoin, lightning-network, coin-selection, fee-estimation, routing, multi-objective-optimization]
-# doi: 10.5281/zenodo.XXXXXXX   # add after the Zenodo release
+doi: 10.5281/zenodo.24790470
