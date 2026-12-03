@@ -1,0 +1,716 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\usepackage{pgfplots}
+\usepgfplotslibrary{groupplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+\input{generated/numbers}
+
+\newcommand{\RQ}[1]{\textbf{RQ#1}}
+\makeatletter\newcommand{\tabinput}[1]{\@@input #1 }\makeatother
+\definecolor{cA}{HTML}{1F77B4}
+\definecolor{cB}{HTML}{D62728}
+\definecolor{cC}{HTML}{2CA02C}
+\definecolor{cD}{HTML}{9467BD}
+\definecolor{cE}{HTML}{FF7F0E}
+
+\begin{document}
+
+\title{PayGraph: Joint Multi-Objective Optimization of Bitcoin On-Chain and Lightning Payments, Evaluated Against Production Algorithms on Real Data}
+
+% TODO: replace with the real author details before submission.
+\author{\IEEEauthorblockN{Author Name}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering} \\
+\textit{Institution Name}\\
+City, India \\
+email@institution.edu}
+\and
+\IEEEauthorblockN{Supervisor Name}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering} \\
+\textit{Institution Name}\\
+City, India \\
+email@institution.edu}
+}
+
+\maketitle
+
+%=====================================================================
+\begin{abstract}
+%=====================================================================
+A Bitcoin payment involves four coupled decisions: the rail (on-chain or Lightning), the coins to spend, the fee rate and the route. We present PayGraph, an open framework that ranks strategies across all four by normalized cost, failure risk, latency and privacy risk. We evaluate each component against a re-implementation of the production algorithm for its sub-problem, on public real data.
+
+On 6,048 replayed mainnet blocks, PayGraph's fee estimator met a 3-block target in 97.9--99.2\% of blocks, compared with 81.9--89.2\% for a Bitcoin-Core-like estimator, but paid 1.7--2.3$\times$ the hindsight-optimal fee. Against Bitcoin Core's coin-selection suite, PayGraph paid \coinfeesavea--\coinfeesavec\% lower fees. However, a chain-analysis adversary identified its change in up to 85\% of payments, and over three years of real fees it accumulated 6.5$\times$ as many coins. Fee-aware consolidation cut the high-fee cost of those coins by 20\% but raised the expected cost.
+
+On a real \lnnodes-node Lightning snapshot with hidden balances, our uncertainty-priced router needed fewer attempts than fee-only, hop-count and LND-style routing at near-minimal fees. Min-cost-flow multi-part payments, however, delivered up to 32 percentage points more payments than any single-path router. A learned route re-ranker reached AUC \mlauc{} but did not improve success. Signed test-network transactions showed that the size model underestimates Taproot payments by 12\,vB.
+
+All comparisons use paired tests with Holm correction, and one script regenerates every result.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Bitcoin, Lightning Network, coin selection, fee estimation, payment routing, multi-part payments, multi-objective optimization, blockchain privacy
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+Bitcoin offers two payment rails.
+\begin{itemize}
+\item \emph{On-chain} transactions settle in blocks found about every ten minutes. Their price comes from an auction for block space, so fees can rise by two orders of magnitude within days~\cite{easley2019mining,moser2015trends}.
+\item The \emph{Lightning Network}~\cite{poon2016lightning} forwards payments off-chain through a graph of payment channels. A payment completes in seconds for a fraction of the fee. It fails when no path has enough liquidity in the required direction, and channel balances are private~\cite{pickhardt2021optimally,tikhomirov2020quantitative}.
+\end{itemize}
+
+Every payment therefore involves four coupled decisions:
+\begin{enumerate}
+\item the \emph{rail};
+\item the \emph{coins} (UTXOs) to spend, which fix size, change and privacy exposure~\cite{erhardt2016evaluation,meiklejohn2013fistful};
+\item the \emph{fee rate} bid against a confirmation target;
+\item the \emph{route} through a graph whose liquidity is uncertain.
+\end{enumerate}
+Production software solves each sub-problem separately, and solves it well:
+\begin{itemize}
+\item Bitcoin Core runs four coin-selection algorithms and keeps the one with the lowest \emph{waste}~\cite{bitcoincore27}.
+\item LND weighs fees against a learned success probability~\cite{lndpathfinding}.
+\item Pickhardt and Richter route by min-cost flow over balance uncertainty~\cite{pickhardt2021optimally}.
+\end{itemize}
+
+Research prototypes that join these decisions are usually evaluated on synthetic data against naive baselines, such as a fixed fee rate or largest-first selection. Such comparisons overstate the benefit. This paper evaluates PayGraph, a joint optimizer, the way a wallet developer would evaluate it:
+\begin{itemize}
+\item against re-implementations of the production algorithms;
+\item on public real data;
+\item over a long horizon;
+\item on a real network.
+\end{itemize}
+We report every result, including those where PayGraph loses.
+
+\textbf{Research questions.}
+\begin{itemize}
+\item \RQ{1}: How do fee estimators trade reliability against cost on real fee markets?
+\item \RQ{2}: How do PayGraph's coin selectors compare with Bitcoin Core's on fees, waste and resistance to change detection?
+\item \RQ{3}: Over years of real fees, do per-payment fee savings create later costs, and does fee-aware consolidation help?
+\item \RQ{4}: Which routing method succeeds most often on a real topology with hidden balances, and does a learned re-ranker help?
+\item \RQ{5}: How does the joint optimizer compare with strong single-rail baselines, and how sensitive is it to its weights?
+\item \RQ{6}: How do the algorithms scale, and how accurate is the transaction-size model on real signed transactions?
+\end{itemize}
+
+\textbf{Contributions.}
+\begin{enumerate}
+\item A joint pipeline that generates candidates across rail, coins, fee and route, and ranks them with normalized multi-objective scoring and Pareto marking (Sections~\ref{sec:problem}--\ref{sec:design}).
+\item A real-data evaluation against production-grade baselines (Sections~\ref{sec:method}--\ref{sec:results}):
+\begin{itemize}
+\item 6,048 mainnet blocks of fee data;
+\item Bitcoin Core's coin-selection suite;
+\item a 2023 Lightning snapshot with hidden-balance simulation;
+\item three years of fee history.
+\end{itemize}
+All comparisons use paired tests with Holm correction.
+\item PayGraph-UP, a router that prices uncertainty in satoshis and replaces a non-additive normalized edge cost. We also add a logistic route re-ranker trained on simulated attempts.
+\item A longitudinal economic-cost metric that charges a wallet for the coins it leaves behind, and a fee-aware consolidation policy evaluated with it.
+\item Two bugs that the real-data evaluation exposed: a changeless-transaction accounting error, and a flow-decomposition error in our first multi-part-payment baseline.
+\item A test-network campaign of \tncount{} signed transactions that measures the size model's error by script type.
+\item A reproducible artifact.
+\end{enumerate}
+
+%=====================================================================
+\section{Background and Related Work}\label{sec:related}
+%=====================================================================
+\textbf{Transactions and fees.} Bitcoin uses the UTXO model~\cite{nakamoto2008bitcoin}. Since SegWit~\cite{bip141}, fees are priced per virtual byte (vB). Taproot~\cite{bip341} added a further output type. Miners fill blocks in order of fee rate, so the rate needed to confirm within $k$ blocks depends on the backlog. Studies show that fees respond to congestion and that users overpay~\cite{moser2015trends,easley2019mining}. Bitcoin Core's \texttt{estimatesmartfee} records how long transactions in each fee bucket took to confirm, with exponentially decayed history. It returns the lowest bucket whose success rate passes a threshold~\cite{bitcoincore27}.
+
+\textbf{Coin selection.} Erhardt evaluated selection strategies and introduced Branch-and-Bound (BnB) search for change-free solutions~\cite{erhardt2016evaluation}. Bitcoin Core runs four selectors:
+\begin{itemize}
+\item BnB;
+\item a randomized Knapsack solver;
+\item Single Random Draw (SRD);
+\item CoinGrinder, at high fee rates only.
+\end{itemize}
+It keeps the result with the lowest \emph{waste}~\cite{bitcoincore27}. Waste is the extra cost of spending the inputs now rather than at a long-term fee rate, plus the cost of creating change or of excess paid to the miner.
+
+\textbf{Privacy.} Spending inputs together links them under the common-input-ownership heuristic. Change outputs can also be identified:
+\begin{itemize}
+\item by the ``optimal change'' (unnecessary-input) rule;
+\item by an address-type mismatch;
+\item by a round payment amount.
+\end{itemize}
+These heuristics underlie address clustering~\cite{meiklejohn2013fistful,androulaki2013evaluating,ermilov2017automatic,kalodner2020blocksci}.
+
+\textbf{Lightning routing.} Each hop on a payment path charges a base fee plus a proportional fee~\cite{poon2016lightning}. Balances are private, so senders route under uncertainty. Pickhardt \emph{et al.} model a channel's balance as uniform over its capacity, which makes $-\log$ of a path's success probability additive. They then route with min-cost flow and multi-part payments (MPP)~\cite{pickhardt2021security,pickhardt2021optimally}. LND combines fees with an a-priori hop probability that it updates after each attempt~\cite{lndpathfinding}. Measurement studies cover the network's topology, privacy and attack surface~\cite{tikhomirov2020quantitative,rohrer2019discharged,kappos2021empirical}. Public topology data comes from gossip archives~\cite{decker2020lnresearch,valko2025geolocated}.
+
+\textbf{Gap.} Prior work optimizes one decision at a time. PayGraph optimizes the four decisions jointly. We evaluate each component against the production algorithm for its sub-problem, on public data, with paired statistics.
+
+%=====================================================================
+\section{Problem Formulation}\label{sec:problem}
+%=====================================================================
+A payment scenario $\mathcal{S}=(a,U,M,G)$ has four parts:
+\begin{itemize}
+\item an amount $a$ (sat);
+\item a wallet $U$ of UTXOs with values and script types;
+\item a fee market $M$;
+\item a directed channel graph $G=(V,E)$, where each channel $e$ has capacity $c_e$, hidden balance $b_e\le c_e$, a base fee and a proportional fee.
+\end{itemize}
+
+\textbf{On-chain cost.} For an input set $S$ and $o$ P2WPKH outputs,
+\begin{equation}
+\mathrm{vB}(S,o)=11+\textstyle\sum_{u\in S}68+31\,o .
+\label{eq:vb}
+\end{equation}
+At rate $r$, a selection \emph{with change} is feasible if
+\[
+\textstyle\sum_S v_u \ge a + \lceil r\,\mathrm{vB}(S,2)\rceil + 546.
+\]
+A \emph{changeless} selection is feasible if
+\[
+\textstyle\sum_S v_u \ge a+\lceil r\,\mathrm{vB}(S,1)\rceil,
+\]
+and the excess goes to the fee. Comparing with Core exposed a bug: our original implementation checked only the first condition. It therefore rejected exact-match selections whose value lay between the two thresholds. We fixed it and added a regression test. All results use the fixed code.
+
+\textbf{Lightning success.} The sender knows bounds $L_e\le b_e<U_e$, learned from earlier attempts. Under a uniform prior, an HTLC of $x$~sat passes channel $e$ with probability
+\begin{equation}
+P_e(x)=\begin{cases}1 & x< L_e,\\[2pt] \dfrac{U_e-x}{U_e-L_e} & L_e\le x<U_e,\\[4pt] 0 & x\ge U_e.\end{cases}
+\label{eq:prob}
+\end{equation}
+A path succeeds with probability $\prod_e P_e(x)$, so its $-\log$ is additive.
+
+\textbf{Strategy ranking.} A strategy $s$ has four minimized objectives: cost $C_s$, failure risk $F_s$, latency $L_s$ and privacy risk $R_s$. Each is min--max normalized within the scenario, written $\tilde{\cdot}$. The score is
+\begin{equation}
+\mathrm{score}(s)=w_C\tilde C_s+w_F\tilde F_s+w_L\tilde L_s+w_R\tilde R_s,\quad \textstyle\sum w=1 .
+\label{eq:score}
+\end{equation}
+Five user profiles fix $w$:
+\begin{itemize}
+\item \emph{balanced}: all weights 0.25;
+\item \emph{fee-optimized}: 0.55 on cost;
+\item \emph{speed-, reliability-} or \emph{privacy-optimized}: 0.60 on that objective.
+\end{itemize}
+Pareto-optimal candidates are marked, but the marking never overrides the user's weights.
+
+%=====================================================================
+\section{System Design}\label{sec:design}
+%=====================================================================
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw, rounded corners=2pt, minimum height=0.62cm, align=center, inner sep=3pt},
+  arr/.style={-{Stealth[length=2mm]}, thin}]
+\node[box, minimum width=7.6cm, fill=gray!10] (seed) {Payment request + wallet + fee market + channel graph};
+\node[box, below=0.5cm of seed, xshift=-2.6cm, minimum width=2.2cm] (utxo) {Coin selection\\(Greedy, BnB, Weighted)};
+\node[box, below=0.5cm of seed, minimum width=2.2cm] (fee) {Fee estimation\\(target $k$)};
+\node[box, below=0.5cm of seed, xshift=2.6cm, minimum width=2.2cm] (route) {Routing\\(PayGraph-UP, MPP)};
+\node[box, below=0.35cm of route, minimum width=2.2cm] (ml) {ML re-rank};
+\node[box, below=1.55cm of fee, minimum width=7.6cm] (cand) {On-chain and Lightning candidate strategies};
+\node[box, below=0.35cm of cand, minimum width=7.6cm, fill=blue!8] (rank) {Normalize $\rightarrow$ Pareto marking $\rightarrow$ weighted rank $\rightarrow$ explanation};
+\node[box, below=0.35cm of rank, minimum width=7.6cm, fill=gray!10] (cons) {Wallet maintenance: fee-aware consolidation};
+\draw[arr] (seed.south -| utxo) -- (utxo); \draw[arr] (seed) -- (fee); \draw[arr] (seed.south -| route) -- (route);
+\draw[arr] (route) -- (ml);
+\draw[arr] (utxo) -- (utxo |- cand.north); \draw[arr] (fee) -- (cand); \draw[arr] (ml) -- (ml |- cand.north);
+\draw[arr] (cand) -- (rank); \draw[arr] (rank) -- (cons);
+\end{tikzpicture}
+\caption{The PayGraph pipeline.}
+\label{fig:arch}
+\end{figure}
+
+Fig.~\ref{fig:arch} shows the pipeline.
+
+\textbf{Coin selection.} PayGraph has three selectors.
+\begin{itemize}
+\item \emph{Greedy} adds the largest coins first.
+\item \emph{Bounded BnB} runs a depth-first search over fee-covered subsets that minimizes change, then fee. It is bounded at $10^5$ nodes, 2\,s and 18 inputs, and falls back to Greedy when a bound is hit.
+\item \emph{Weighted} enumerates the same subsets and minimizes a normalized blend of fee, input count, change and a privacy heuristic.
+\end{itemize}
+
+\textbf{Fee estimation.} The \emph{dynamic} estimator scores candidate rates with a logistic model of the probability of confirming within the target. The model's inputs are the rate's percentile in the recent fee distribution, congestion, backlog, transaction size and target. Starting from an urgency-dependent percentile floor, the estimator returns the lowest rate whose modelled probability reaches 0.70. For RQ1 we add \emph{PayGraph-RW}. It returns the $q$-quantile, over the last 72 blocks, of the lowest rate that would have confirmed within the target.
+
+\textbf{Routing.} PayGraph's original router ran Dijkstra on a blend of min--max-normalized terms:
+\[
+\hat{\text{fee}}+\lambda\,\widehat{(1{-}P)}+\mu\,\widehat{\text{cltv}} .
+\]
+This cost has a structural flaw: $1-P$ is not additive along a path, and min--max scaling makes the weights depend on the graph. \emph{PayGraph-UP} instead prices uncertainty in satoshis:
+\begin{equation}
+w_e(x)=\mathrm{fee}_e(x)+\kappa(x)\bigl(-\log P_e(x)\bigr),\quad \kappa(x)=100+10^{-3}x .
+\label{eq:up}
+\end{equation}
+Here $\kappa(x)$ is the cost of one failed attempt in sat, which matches LND's default attempt cost. The cost of a path is then its fee plus $\kappa$ times $-\log$ of its success probability. After a failed attempt, the sender updates $L$ and $U$ (Eq.~\ref{eq:prob}) and searches again.
+
+\textbf{ML re-ranking.} The re-ranker builds five diverse candidate routes by repeatedly penalizing edges already used. It sends the candidate with the highest predicted success probability. The predictor is a logistic regression over ten route features:
+\begin{itemize}
+\item hop count and total fee;
+\item the minimum capacity relative to the amount, and the mean log capacity;
+\item $\sum -\log P_e$ and the minimum $P_e$;
+\item the minimum channel age and the mean node degree;
+\item the maximum CLTV delta;
+\item the share of hops with a known lower bound.
+\end{itemize}
+
+\textbf{Fee-aware consolidation.} The wallet sweeps its smallest coins into one output when three conditions hold:
+\begin{itemize}
+\item it holds more than 30 coins;
+\item the current rate is at most the 20th percentile of the last 30 days;
+\item the current rate is at most half the 6-month median.
+\end{itemize}
+Each sweep leaves 10 coins.
+
+%=====================================================================
+\section{Evaluation Methodology}\label{sec:method}
+%=====================================================================
+\begin{table}[t]
+\caption{Datasets}
+\label{tab:data}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{1.75cm}p{6.35cm}}
+\toprule
+Data & Content and source \\
+\midrule
+Fee windows & Per-block fee-rate ranges (min, 10th, 25th, 50th, 75th, 90th percentile, max) for three 2,016-block mainnet windows~\cite{mempoolspace}:
+\begin{itemize}
+\item \emph{Calm}: from height \feecalmrecentstart.
+\item \emph{Inscriptions}: Dec.\ 2023, from height \feeordinalsdecstart.
+\item \emph{Halving}: Apr.\ 2024, from height \feehalvingstart.
+\end{itemize} \\
+Fee history & \longperiods{} average block fee rates, each over about 72 blocks, Dec.\ 2023--Dec.\ 2026~\cite{mempoolspace}; median \longmedianrate, 90th percentile \longpninetyrate{} sat/vB. \\
+Lightning & Gossip snapshot of 2023-07-16~\cite{valko2025geolocated}, derived from lnresearch~\cite{decker2020lnresearch}: \lnnodes{} nodes, \lnchannels{} channels, largest strongly connected component (SCC) \lnscc{} nodes, median 40 ppm. \\
+Test network & \tncount{} signed transactions on Mutinynet, a public signet~\cite{bip325}. \\
+Synthetic & Eight seeded presets (wallet, mempool, 20-node graph), 100 seeds each. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Baselines.} Each baseline re-implements a production algorithm.
+\begin{itemize}
+\item \emph{Bitcoin Core coin selection}~\cite{bitcoincore27}, with long-term rate 10~sat/vB:
+\begin{itemize}
+\item BnB with Core's pruning rules and $10^5$ tries;
+\item Knapsack: 1,000 randomized approximate-best-subset passes with a randomized change target;
+\item SRD;
+\item CoinGrinder, above three times the long-term rate.
+\end{itemize}
+The final choice is the result with the least waste.
+\item A \emph{Core-like fee estimator}: decayed history (factor 0.9952), 5\%-spaced buckets, and the lowest bucket whose decayed success rate within the target is at least 85\%.
+\item \emph{Last-block median} and \emph{static} fee rates (5 and 10~sat/vB).
+\item \emph{LND-style apriori} routing~\cite{lndpathfinding}: hop probability 0.6 scaled by a capacity factor, raised to 0.95 after a success and set to 0 after a failure, plus LND's default attempt cost.
+\item \emph{Pickhardt MPP}~\cite{pickhardt2021optimally}: min-cost flow (OR-Tools) over fee plus the uncertainty cost of Eq.~\ref{eq:prob}, linearized in four pieces, in units of 1\% of the amount. Undelivered parts are re-planned.
+\item \emph{Cheapest-fee} and \emph{fewest-hop} routing.
+\item For the joint optimizer (RQ5), three wallets:
+\begin{itemize}
+\item a \emph{traditional} wallet: on-chain, largest-first, fixed 10~sat/vB;
+\item a \emph{modern on-chain} wallet: Core selection with the dynamic fee;
+\item a \emph{Lightning-only} wallet: cheapest route.
+\end{itemize}
+\end{itemize}
+
+\textbf{Fee replay (RQ1).} At block $h$, an estimator sees only earlier blocks and returns a rate $r$ for target $k$.
+\begin{itemize}
+\item The decision \emph{succeeds} if $r$ is at least the inclusion threshold of some block in $h,\dots,h{+}k{-}1$. The threshold is that block's 10th-percentile rate.
+\item A hindsight oracle pays the lowest such threshold, $r^\ast$.
+\item We report the cost ratio $\sum r/\sum r^\ast$.
+\end{itemize}
+The first 288 blocks are warm-up. A sensitivity run uses the 25th percentile as the threshold.
+
+\textbf{Coin selection (RQ2).} We test 100 wallets at each of three sizes: 12, 50 and 200 coins. Wallet balances are 1.5M, 6M and 25M~sat, with values log-normally distributed. Payment amounts are log-uniform on 10k--2M~sat, rounded with probability 0.5. Fee rates are drawn from the 3-year history.
+
+The adversary inspects each resulting transaction and guesses the change output with three rules, in order:
+\begin{enumerate}
+\item an output smaller than some input (optimal change);
+\item an output whose script type matches the inputs while the other's does not;
+\item a non-round output.
+\end{enumerate}
+Recipients' script types follow a mainnet-like mix: P2WPKH 55\%, P2TR 25\%, P2PKH 10\%, P2SH 10\%.
+
+\textbf{Longitudinal wallet (RQ3).} We simulate 30 wallets over the \longperiods{} periods. In each period, a deposit arrives with probability 0.45 (log-normal, median 150k~sat) and a payment is made with probability 0.55 (10k--500k~sat).
+
+\emph{Economic cost} is the fees paid plus the cost of finally spending every coin left over. We price that last cost at the median rate (expected case) and at the 90th-percentile rate (high-fee case).
+
+\textbf{Lightning simulation (RQ4).} The setup is as follows.
+\begin{itemize}
+\item \emph{Balances.} Each channel draws $b\sim U[0,c]$; the opposite direction holds $c-b$.
+\item \emph{Capacity proxy.} Gossip does not carry capacity, so we use the larger \texttt{htlc\_maximum\_msat} of the channel (\lncapbtc{} BTC in total).
+\item \emph{Fee policy.} The snapshot keeps one policy per channel, and we apply it in both directions.
+\item \emph{Excluded channels.} Channels charging more than 2\% or a base fee above 10,000~sat are treated as disabled.
+\item \emph{Sender knowledge.} The sender knows its own balances. A failed HTLC teaches an upper bound at the failing hop and lower bounds before it. In-flight parts reserve liquidity.
+\item \emph{Limits.} Up to 10 attempts, or 10 MPP rounds.
+\item \emph{Payments.} Endpoints are sampled uniformly from the largest SCC. A payment is kept only if it is feasible in hindsight (true max-flow $\ge a$), and we report the share of sampled pairs that are. We use 300 payments per tier at 50k, 250k and 1M~sat.
+\item \emph{ML training.} The re-ranker is trained on \mlattempts{} attempts from 400 separate payments.
+\end{itemize}
+
+\textbf{Statistics.} All methods see identical inputs.
+\begin{itemize}
+\item Continuous outcomes: paired Wilcoxon signed-rank tests~\cite{wilcoxon1945individual}, with matched-pairs rank-biserial $r$~\cite{kerby2014simple}.
+\item Success or failure: exact McNemar tests~\cite{mcnemar1947note}.
+\item $p$-values are Holm-corrected within each family~\cite{holm1979simple}.
+\item Proportions carry Wilson 95\% intervals.
+\end{itemize}
+
+%=====================================================================
+\section{Results}\label{sec:results}
+%=====================================================================
+
+%---------------------------------------------------------------------
+\subsection{RQ1: Fee estimation on real fee markets}
+%---------------------------------------------------------------------
+\begin{table}[t]
+\caption{Fee replay, 3-block target (1,728 decisions per window). Success: inclusion within 3 blocks (Wilson 95\% CI). Rate: mean bid (sat/vB). Cost: $\sum r/\sum r^\ast$.}
+\label{tab:fee}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{llrcrr}
+\toprule
+Window & Estimator & Succ.\% & 95\% CI & Rate & Cost \\
+\midrule
+\tabinput{generated/tab_fee.tex}
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=3 by 1, horizontal sep=1.3cm},
+  width=0.34\textwidth, height=4.6cm, xlabel={Success within 3 blocks (\%)}, xmin=50, xmax=101,
+  grid=major, grid style={gray!20}, tick label style={font=\scriptsize}, label style={font=\footnotesize}, title style={font=\footnotesize}]
+\nextgroupplot[title={Calm}, ylabel={Cost vs.\ oracle ($\times$)}, ymin=0.5, ymax=2.6]
+\addplot[cA, mark=*, mark size=1.2pt] table[x=success,y=cost] {generated/frontier_calm_recent.dat};
+\addplot[only marks, mark=square*, cB, mark size=2.2pt] table[x=success,y=cost, restrict expr to domain={\coordindex}{1:1}] {generated/frontier_points_calm_recent.dat};
+\addplot[only marks, mark=triangle*, cC, mark size=2.8pt] table[x=success,y=cost, restrict expr to domain={\coordindex}{2:2}] {generated/frontier_points_calm_recent.dat};
+\addplot[only marks, mark=diamond*, cD, mark size=2.8pt] table[x=success,y=cost, restrict expr to domain={\coordindex}{0:0}] {generated/frontier_points_calm_recent.dat};
+\nextgroupplot[title={Inscriptions (Dec.\ 2023)}, ymin=0.5, ymax=2.6]
+\addplot[cA, mark=*, mark size=1.2pt] table[x=success,y=cost] {generated/frontier_ordinals_dec2023.dat};
+\addplot[only marks, mark=square*, cB, mark size=2.2pt] table[x=success,y=cost, restrict expr to domain={\coordindex}{1:1}] {generated/frontier_points_ordinals_dec2023.dat};
+\addplot[only marks, mark=triangle*, cC, mark size=2.8pt] table[x=success,y=cost, restrict expr to domain={\coordindex}{2:2}] {generated/frontier_points_ordinals_dec2023.dat};
+\addplot[only marks, mark=diamond*, cD, mark size=2.8pt] table[x=success,y=cost, restrict expr to domain={\coordindex}{0:0}] {generated/frontier_points_ordinals_dec2023.dat};
+\nextgroupplot[title={Halving (Apr.\ 2024)}, ymin=0.5, ymax=2.6, legend style={font=\scriptsize, at={(0.02,0.98)}, anchor=north west, cells={anchor=west}}]
+\addplot[cA, mark=*, mark size=1.2pt] table[x=success,y=cost] {generated/frontier_halving_2024.dat};
+\addlegendentry{PayGraph-RW, $q\in[0.5,0.99]$}
+\addplot[only marks, mark=square*, cB, mark size=2.2pt] table[x=success,y=cost, restrict expr to domain={\coordindex}{1:1}] {generated/frontier_points_halving_2024.dat};
+\addlegendentry{Core-like}
+\addplot[only marks, mark=triangle*, cC, mark size=2.8pt] table[x=success,y=cost, restrict expr to domain={\coordindex}{2:2}] {generated/frontier_points_halving_2024.dat};
+\addlegendentry{PayGraph dynamic}
+\addplot[only marks, mark=diamond*, cD, mark size=2.8pt] table[x=success,y=cost, restrict expr to domain={\coordindex}{0:0}] {generated/frontier_points_halving_2024.dat};
+\addlegendentry{Last-block median}
+\end{groupplot}
+\end{tikzpicture}
+\caption{Reliability--cost frontier on real fee markets. A point below and to the right of the curve beats every quantile of the recent-window estimator. Static rates (not shown) reach at most 4\% success in the congested windows.}
+\label{fig:frontier}
+\end{figure*}
+
+Table~\ref{tab:fee} and Fig.~\ref{fig:frontier} show the results.
+
+\textbf{Static rates are unsafe.} A fixed 10~sat/vB met the 3-block target in only 1--4\% of blocks during the inscription and halving windows. In the calm window it overpaid by 8.9$\times$. The naive baseline of the earlier PayGraph evaluation therefore overstated its benefit.
+
+\textbf{PayGraph dynamic is the most reliable estimator, but pays for it.} It met the target in 97.9--99.2\% of blocks. The Core-like estimator met it in 81.9--89.2\%, and recent-window quantiles in 84.7--91.8\%. The RW estimator's success differs significantly from every other estimator in every window (McNemar, Holm $p<0.02$).
+
+The cost was a premium of 1.66--2.28$\times$ over the oracle. Under congestion, the dynamic estimator lies \emph{above} the RW frontier: in the inscription window, no quantile reaches 97.9\% success as cheaply. In the calm window it lies on the expensive side of the curve.
+
+\textbf{The Core-like estimator is the cheapest, but its reliability varies.} It paid at or below the oracle in the calm window (0.90$\times$). It missed 11--18\% of 3-block targets, which is expected of an estimator that keeps a long decayed history.
+
+\textbf{A simple baseline is competitive.} The last-block median achieved 88.6\% at 1.23$\times$ in the inscription window, close to the RW frontier. Results at $k=1$ and $k=6$, and with the 25th-percentile threshold, show the same ordering.
+
+%---------------------------------------------------------------------
+\subsection{RQ2: Coin selection against Bitcoin Core}
+%---------------------------------------------------------------------
+\begin{table}[t]
+\caption{Coin selection, 100 wallets per size. Feas.: wallets solved. Fee and waste in sat. Chg: share of transactions with change. ID: share in which the adversary identified the change output, or linked the payment when there is no change ($\dagger$: BnB alone finds a changeless solution only sometimes).}
+\label{tab:coin}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{rlrrrrrr}
+\toprule
+UTXOs & Method & Feas. & Fee & Waste & Inputs & Chg\% & ID\% \\
+\midrule
+\tabinput{generated/tab_coin.tex}
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:coin} shows a clear trade-off.
+
+\textbf{PayGraph Weighted pays the lowest fee.} Its fees were \coinfeesavea\%, \coinfeesaveb\% and \coinfeesavec\% below Core's final pick for the 12-, 50- and 200-coin wallets (Wilcoxon, Holm $p<10^{-10}$, $|r|>0.99$). It achieves this by spending few, large inputs.
+
+\textbf{Core minimizes waste, which PayGraph ignores.} Core's waste was negative: by spending more inputs while fees are below the long-term rate, it saves future cost. PayGraph's waste was positive in every wallet size.
+
+\textbf{Change is a privacy cost.} The adversary identified PayGraph Weighted's change in 72--85\% of payments. For Core's pick the rate was \corefinalcia\%, \corefinalcib\% and \corefinalcic\%, because BnB finds changeless solutions more often in larger wallets. PayGraph's own BnB was similar to Core: \coinbnbcia\%, \coinbnbcib\% and \coinbnbcic\%.
+
+The weighted selector's privacy heuristic counts inputs, not change. It therefore optimizes the wrong privacy signal.
+
+\textbf{Running Core as a reference found a bug.} Before the changeless-accounting fix (Section~\ref{sec:problem}), up to 43\% of Core's picks appeared infeasible under PayGraph's own cost model. The cause was PayGraph's model, not Core.
+
+%---------------------------------------------------------------------
+\subsection{RQ3: Three years of a real fee market}
+%---------------------------------------------------------------------
+\begin{table}[t]
+\caption{Longitudinal wallets over the 3-year fee history (30 seeds; fees in thousand sat). Econ.: fees plus the cost of spending leftover coins at the median rate (mean $\pm$ 95\% CI); Econ.$_{90}$: the same at the 90th-percentile rate.}
+\label{tab:long}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{lrrrrrr}
+\toprule
+Policy & Pay & Cons. & $\overline{\text{UTXO}}$ & End & Econ. & Econ.$_{90}$ \\
+\midrule
+\tabinput{generated/tab_long.tex}
+\bottomrule
+\end{tabular}}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth, height=4.8cm, xlabel={Years since Dec.\ 2023}, ylabel={Coins held (mean of 30)},
+  ymode=log, xmin=0, xmax=3, grid=major, grid style={gray!20}, tick label style={font=\scriptsize}, label style={font=\footnotesize},
+  legend style={font=\scriptsize, at={(0.5,-0.32)}, anchor=north, cells={anchor=west}}, legend columns=2]
+\addplot[cE, thick] table[x=t, y=pg_greedy] {generated/long_utxos.dat}; \addlegendentry{Largest-first}
+\addplot[cA, thick] table[x=t, y=pg_weighted] {generated/long_utxos.dat}; \addlegendentry{PayGraph Weighted}
+\addplot[cB, thick] table[x=t, y=core] {generated/long_utxos.dat}; \addlegendentry{Bitcoin Core}
+\addplot[cC, thick] table[x=t, y=pg_weighted_c] {generated/long_utxos.dat}; \addlegendentry{Weighted + consolidation}
+\end{axis}
+\end{tikzpicture}
+\caption{Wallet fragmentation over three years of real fees.}
+\label{fig:long}
+\end{figure}
+
+Table~\ref{tab:long} and Fig.~\ref{fig:long} answer RQ3.
+
+\textbf{Low per-payment fees fragment the wallet.} Over about 1,200 payments, PayGraph Weighted paid 9\% less in fees than Core. But it ended with \longpgweightedfinal{} coins on average, against Core's \longcorefinal.
+
+\textbf{Whether that pays depends on future fees.} Fees in this period were low (median \longmedianrate~sat/vB), so leftover coins were cheap to spend. In the expected case, PayGraph's economic cost was lower than Core's (\longpgweightedcost k vs.\ \longcorecost k sat; Holm $p$ \ppgweightedvscoreeconomiccost, $r=-0.99$). In the high-fee case the order reverses: \longpgweightedcostp k vs.\ \longcorecostp k sat.
+
+Core spends more inputs while fees are low, which is the purpose of its long-term-rate waste term. That behaviour works as insurance against higher fees.
+
+\textbf{Consolidation hedges risk but costs more on average.} Fee-aware consolidation ran \longpgweightedccons{} times per wallet. It held the mean coin count below Core's and cut the high-fee cost of PayGraph Weighted by 20\% (\longpgweightedcostp k $\rightarrow$ \longpgweightedccostp k). It raised the expected cost by about 8\% (Holm $p$ \pcvsnonceconomiccost).
+
+In this low-fee period, consolidating early was a hedge that did not pay off. Coins received after the last cheap window remain unconsolidated at the end, which explains the end count of \longpgweightedcfinal.
+
+%---------------------------------------------------------------------
+\subsection{RQ4: Routing on the real Lightning graph}
+%---------------------------------------------------------------------
+\begin{table}[t]
+\caption{Routing on the 2023 Lightning snapshot (300 hindsight-feasible payments per tier). Att.: mean attempts (MPP: parts) on success. ppm: median fee on success. $p$: McNemar success test against PayGraph-UP (Holm).}
+\label{tab:ln}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2.2pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{rlrcrrr}
+\toprule
+Amt & Router & Succ.\% & 95\% CI & Att. & ppm & $p$ \\
+\midrule
+\tabinput{generated/tab_ln.tex}
+\bottomrule
+\end{tabular}}
+\end{table}
+
+Table~\ref{tab:ln} shows the results.
+
+\textbf{Liquidity, not the cost function, limits single-path routing.} With one exception, all six single-path routers came within one payment of the single-path ceiling: the share of payments for which \emph{some} single path had enough liquidity (\lnspa\%, \lnspb\% and \lnspc\% of payments at 50k, 250k and 1M~sat). The exception is cheapest-fee routing at 1M~sat, which gave up after 10 attempts in 18 payments (\lnccheapestsucc\% vs.\ \lncpaygraphupsucc\%; McNemar Holm $p<0.001$). Routers differ instead in attempts and fees.
+
+\textbf{PayGraph-UP combines few attempts with low fees.}
+\begin{itemize}
+\item It needed fewer attempts than fewest-hop, cheapest-fee and LND-style routing in every tier (Wilcoxon, Holm $p\le0.005$, $|r|=0.52$--$0.97$). At 1M~sat it averaged \lncpaygraphupatt{} attempts, against \lnccheapestatt{} for cheapest-fee and \lnclndaprioriatt{} for LND-style routing.
+\item Its median fee at 50k, 250k and 1M~sat was \lnapaygraphupppm, \lnbpaygraphupppm{} and \lncpaygraphupppm~ppm, close to the cheapest router (\lnacheapestppm, \lnbcheapestppm{} and \lnccheapestppm~ppm). LND-style routing paid \lnalndapriorippm, \lnblndapriorippm{} and \lnclndapriorippm~ppm; the original normalized PayGraph v1 paid \lnapaygraphvoneppm, \lnbpaygraphvoneppm{} and \lncpaygraphvoneppm~ppm.
+\item PayGraph v1 needed a similar number of attempts (no significant difference), but its min--max-normalized cost does not weigh fees in satoshis, so it paid several times more.
+\end{itemize}
+
+\textbf{The ML re-ranker predicts well but adds nothing.} On held-out attempts, the logistic model reached AUC \mlauc{} (Brier \mlbrier). Its largest coefficient was on $\sum -\log P_e$, the quantity PayGraph-UP already minimises. Re-ranking five candidates therefore did not change success or attempts significantly, while costing about 5$\times$ the runtime and more in fees. It is a negative result: under the uniform-balance model, the analytical cost already captures what the learned model finds.
+
+\textbf{Multi-part payments dominate as amounts grow.} Pickhardt MPP succeeded in \lnapickhardtmppsucc\%, \lnbpickhardtmppsucc\% and \lncpickhardtmppsucc\% of payments. At 1M~sat it delivered 96 payments that PayGraph-UP could not, and failed none that PayGraph-UP delivered (McNemar Holm $p<0.001$). Only \lnfeasc\% of sampled 1M~sat endpoint pairs were feasible even in hindsight. The cost was more HTLCs (\lncpickhardtmppatt{} parts per payment at 1M~sat) and a higher median fee (\lncpickhardtmppppm~ppm). This confirms the main result of~\cite{pickhardt2021optimally} on a real topology.
+
+Our first MPP implementation abandoned its flow decomposition whenever the min-cost flow contained a zero-cost cycle (through 0-ppm channels). It then appeared to \emph{lose} to single-path routing on small payments (81.7\%). Removing such cycles during decomposition fixed this; we report the fixed version.
+
+%---------------------------------------------------------------------
+\subsection{RQ5: Joint optimizer versus strong baselines; weight sensitivity}
+%---------------------------------------------------------------------
+\begin{table*}[t]
+\caption{Joint optimizer against single-rail baselines (synthetic suite, 100 seeds per preset, balanced profile, all in one normalized pool). W/T/L: PayGraph wins/ties/losses on score. Fee: \% fee saved. Succ.: success gain (percentage points). All score differences: Holm $p<10^{-7}$.}
+\label{tab:h2h}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{Traditional} & \multicolumn{3}{c}{Modern on-chain} & \multicolumn{3}{c}{Lightning-only} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Preset & W/T/L & Fee & Succ. & W/T/L & Fee & Succ. & W/T/L & Fee & Succ. \\
+\midrule
+\tabinput{generated/tab_h2h.tex}
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[width=\columnwidth, height=4.3cm, xlabel={Weight on one objective (others share the rest equally)}, ylabel={Lightning chosen (\%)},
+  xmin=0, xmax=1, ymin=0, ymax=102, grid=major, grid style={gray!20}, tick label style={font=\scriptsize}, label style={font=\footnotesize},
+  legend style={font=\scriptsize, at={(0.02,0.02)}, anchor=south west}, legend columns=2]
+\addplot[cA, thick, mark=*, mark size=1pt] table[x=w, y=cost] {generated/sens_weights.dat}; \addlegendentry{cost}
+\addplot[cB, thick, mark=square*, mark size=1pt] table[x=w, y=failure] {generated/sens_weights.dat}; \addlegendentry{failure}
+\addplot[cC, thick, mark=triangle*, mark size=1pt] table[x=w, y=latency] {generated/sens_weights.dat}; \addlegendentry{latency}
+\addplot[cD, thick, mark=diamond*, mark size=1pt] table[x=w, y=privacy] {generated/sens_weights.dat}; \addlegendentry{privacy}
+\end{axis}
+\end{tikzpicture}
+\caption{Weight sensitivity over the 286-point weight simplex (100 scenarios): share of scenarios in which a Lightning strategy wins, as the weight on one objective varies.}
+\label{fig:sens}
+\end{figure}
+
+\textbf{Against the baselines (Table~\ref{tab:h2h}).} PayGraph beat the traditional and modern on-chain wallets on score in 97--100 of 100 seeds per preset, because it chose Lightning when that was cheaper. It saved 79--98\% of fees.
+
+The gains were smaller and more nuanced in two cases:
+\begin{itemize}
+\item \emph{Calm on-chain conditions.} PayGraph's choices carried 5--11 percentage points \emph{more} failure risk than the on-chain wallets, because a confirmed on-chain payment is almost certain. Its higher score reflects the balanced weights, not a strictly better strategy.
+\item \emph{Lightning-only wallet.} Against the strongest baseline, PayGraph won 39--42 seeds, tied 53--61 and lost 0--6. Where it won, it picked a slightly more expensive but more reliable route (+7--9 pp success at 20--74\% higher fee).
+\end{itemize}
+
+\textbf{Sensitivity (Fig.~\ref{fig:sens}).} The weights change the decision only slightly:
+\begin{itemize}
+\item The 286 weight vectors produced \sensdistinct{} distinct winners per scenario on average.
+\item \sensagree\% of the simplex agreed with the balanced profile's winner.
+\item The Pareto set held \senspareto{} candidates on average.
+\end{itemize}
+Lightning's share fell from 98\% to 25\% only when nearly all weight was on failure risk, and to 62\% when all weight was on privacy. The recommendation is therefore stable to moderate changes in the weights, and responds as intended to extreme ones.
+
+%---------------------------------------------------------------------
+\subsection{RQ6: Scalability and test-network validation}
+%---------------------------------------------------------------------
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{groupplot}[group style={group size=2 by 1, horizontal sep=0.9cm}, width=0.55\columnwidth, height=4.6cm,
+  xmode=log, ymode=log, grid=major, grid style={gray!20}, tick label style={font=\scriptsize}, label style={font=\footnotesize}, title style={font=\footnotesize},
+  legend style={font=\tiny, at={(0.5,-0.38)}, anchor=north, cells={anchor=west}}, legend columns=1]
+\nextgroupplot[title={Coin selection}, xlabel={Wallet size (UTXOs)}, ylabel={Median time (ms)}]
+\addplot[cE, thick, mark=*, mark size=1pt] table[x=n, y=greedy] {generated/scale_wallet.dat}; \addlegendentry{Greedy}
+\addplot[cA, thick, mark=square*, mark size=1pt] table[x=n, y=bnb] {generated/scale_wallet.dat}; \addlegendentry{PG BnB}
+\addplot[cB, thick, mark=triangle*, mark size=1pt] table[x=n, y=core] {generated/scale_wallet.dat}; \addlegendentry{Core suite}
+\nextgroupplot[title={Routing}, xlabel={Graph size (nodes)}]
+\addplot[cA, thick, mark=*, mark size=1pt] table[x=n, y=single] {generated/scale_graph.dat}; \addlegendentry{PayGraph-UP}
+\addplot[cD, thick, mark=square*, mark size=1pt] table[x=n, y=cand] {generated/scale_graph.dat}; \addlegendentry{5 candidates}
+\addplot[cC, thick, mark=triangle*, mark size=1pt] table[x=n, y=mpp] {generated/scale_graph.dat}; \addlegendentry{MPP round}
+\end{groupplot}
+\end{tikzpicture}
+\caption{Runtime scaling (median of 20 runs, one laptop core). Graphs are breadth-first balls of the real snapshot.}
+\label{fig:scale}
+\end{figure}
+
+\textbf{Scalability (Fig.~\ref{fig:scale}).} All components are fast enough for interactive use.
+\begin{itemize}
+\item \emph{Coin selection.} PayGraph's BnB and Weighted selectors stayed between 32 and 48~ms from 25 to 1,000 coins. Pruning kept the search near $10^4$ nodes, and the $10^5$-node bound was never hit. The Core suite grew roughly linearly, to 169~ms at 1,000 coins, because Knapsack runs 1,000 passes.
+\item \emph{Routing.} On the full \lnscc-node graph (128,388 directed channels), one PayGraph-UP search took 39~ms, generating five candidates 191~ms, and one MPP min-cost-flow round 100~ms.
+\end{itemize}
+
+
+\begin{table}[t]
+\caption{Size model against \tncampaign{} signed Mutinynet transactions: actual minus modelled vsize (vB), by recipient script type.}
+\label{tab:testnet}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llrrrr}
+\toprule
+Recipient & Shape & $n$ & Min & Max & Mean \\
+\midrule
+\tabinput{generated/tab_testnet.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Size model (Table~\ref{tab:testnet}).} We broadcast \tncampaign{} transactions on Mutinynet. Payments had 1--5 inputs and either changeless or change outputs, and the fan-outs that prepared them had up to 7 inputs and 12 outputs. Payments went to four recipient script types. We compared each confirmed vsize with Eq.~\ref{eq:vb}.
+
+For P2WPKH and P2SH recipients, \tnwithinone{} of \tnpwcount{} transactions were within 1~vB. The model overestimates by about 1~vB per two inputs, because DER signatures are 71--72 bytes rather than the assumed 73.
+
+The model ignores the recipient's script type. This underestimates P2PKH outputs by 3~vB and Taproot outputs by 12~vB. A Taproot payment is common on today's network, and at a 12~vB shortfall it pays about 8\% below the intended rate on a 1-input transaction. The mean absolute error over all transactions was \tnmae~vB (\tnmape\%). Sizing the payment output by the recipient's script removes this error; the released size model now takes the recipient's script type as a parameter (with a regression test).
+
+%=====================================================================
+\section{Discussion}\label{sec:discussion}
+%=====================================================================
+\textbf{What the stronger evaluation changed.} Against naive baselines, the first version of PayGraph appeared to win almost everywhere. Against production algorithms on real data, the picture is more useful:
+\begin{itemize}
+\item The fee estimator buys reliability at a measurable premium (RQ1).
+\item The coin selector saves fees but creates detectable change and fragments the wallet (RQ2, RQ3).
+\item Single-path routing is limited by liquidity, not by the cost function (RQ4).
+\end{itemize}
+The joint optimizer's main value is choosing the \emph{rail} (RQ5). Each component on its own is competitive with, but not better than, the best specialised algorithm.
+
+\textbf{Design implications.} For wallet developers, the results suggest five changes:
+\begin{enumerate}
+\item Add Core's waste metric, or the longitudinal cost, to the coin-selection objective.
+\item Count change identifiability in the privacy objective.
+\item Offer a ``cost-first'' fee mode based on a recent-window quantile.
+\item Make multi-part payments the default Lightning strategy for amounts above a few hundred thousand sat.
+\item Account for recipient script types in size estimates.
+\end{enumerate}
+
+\textbf{Threats to validity.}
+\begin{itemize}
+\item \emph{Fee replay.} Fee replay uses per-block percentiles as inclusion thresholds; it ignores mempool arrival times and replace-by-fee.
+\item \emph{Core port.} Our Core baselines are Python ports, not Core itself. We follow its published algorithms and parameters, but rare edge cases may differ.
+\item \emph{Lightning snapshot.}
+\begin{itemize}
+\item It uses \texttt{htlc\_maximum\_msat} as a capacity proxy and one fee policy per channel.
+\item Balances are uniform and independent, which favours the Pickhardt model, and come from a 2023 graph.
+\item Our results concern relative performance; absolute success rates on today's network will differ.
+\end{itemize}
+\item \emph{Longitudinal simulation.} Deposits and payments are drawn from a stylised distribution, and the conclusion depends on the fee regime: with higher future fees, Core and consolidation would look better.
+\item \emph{Test network.} Test-network fees do not reflect mainnet conditions; we use them only to validate sizes.
+\end{itemize}
+
+%=====================================================================
+\section{Conclusion}\label{sec:conclusion}
+%=====================================================================
+We evaluated PayGraph, a joint multi-objective optimizer for Bitcoin payments, against re-implemented production algorithms on real fee markets, a real Lightning topology, three years of fee history and a public test network. Joint rail selection gives large savings over on-chain-only wallets. Against specialised algorithms, each component shows a clear trade-off, which we quantify:
+\begin{itemize}
+\item reliability against cost in fee estimation;
+\item fee against change privacy and fragmentation in coin selection;
+\item single-path against multi-part routing.
+\end{itemize}
+Two bugs found only by comparing with production algorithms show that the evaluation itself was valuable. Future work:
+\begin{itemize}
+\item make the coin-selection objective waste-aware;
+\item learn routing from real payment outcomes;
+\item evaluate against live mainnet mempool data and current Lightning snapshots.
+\end{itemize}
+
+\section*{Artifact Availability}
+The code, the data-download scripts, every result file and one script that regenerates all tables and figures (\texttt{research/reproduce.sh}) accompany this paper. The test-network transaction IDs are listed in the artifact.
+
+\begin{thebibliography}{99}
+\bibitem{nakamoto2008bitcoin} S.~Nakamoto, ``Bitcoin: A peer-to-peer electronic cash system,'' 2008. [Online]. Available: https://bitcoin.org/bitcoin.pdf
+\bibitem{poon2016lightning} J.~Poon and T.~Dryja, ``The Bitcoin Lightning Network: Scalable off-chain instant payments,'' White paper, 2016.
+\bibitem{bip141} E.~Lombrozo, J.~Lau, and P.~Wuille, ``Segregated Witness (consensus layer),'' BIP 141, 2015.
+\bibitem{bip341} P.~Wuille, J.~Nick, and A.~Towns, ``Taproot: SegWit version 1 spending rules,'' BIP 341, 2020.
+\bibitem{bip325} K.-J.~Alm, ``Signet,'' BIP 325, 2019.
+\bibitem{easley2019mining} D.~Easley, M.~O'Hara, and S.~Basu, ``From mining to markets: The evolution of bitcoin transaction fees,'' \emph{J. Financial Economics}, vol.~134, no.~1, pp.~91--109, 2019.
+\bibitem{moser2015trends} M.~M\"oser and R.~B\"ohme, ``Trends, tips, tolls: A longitudinal study of Bitcoin transaction fees,'' in \emph{Financial Cryptography and Data Security Workshops}, LNCS vol.~8976, 2015, pp.~19--33.
+\bibitem{bitcoincore27} Bitcoin Core developers, ``Bitcoin Core: wallet coin selection (\texttt{src/wallet/coinselection.cpp}) and fee estimation (\texttt{src/policy/fees.cpp}),'' v27, 2024. [Online]. Available: https://github.com/bitcoin/bitcoin
+\bibitem{lndpathfinding} Lightning Labs, ``LND: pathfinding and probability estimation (apriori and bimodal estimators),'' 2023. [Online]. Available: https://github.com/lightningnetwork/lnd
+\bibitem{erhardt2016evaluation} M.~Erhardt, ``An evaluation of coin selection strategies,'' Master's thesis, Karlsruhe Institute of Technology, 2016.
+\bibitem{meiklejohn2013fistful} S.~Meiklejohn \emph{et al.}, ``A fistful of bitcoins: Characterizing payments among men with no names,'' in \emph{Proc. ACM IMC}, 2013, pp.~127--140.
+\bibitem{androulaki2013evaluating} E.~Androulaki, G.~O.~Karame, M.~Roeschlin, T.~Scherer, and S.~Capkun, ``Evaluating user privacy in Bitcoin,'' in \emph{Financial Cryptography and Data Security}, LNCS vol.~7859, 2013, pp.~34--51.
+\bibitem{ermilov2017automatic} D.~Ermilov, M.~Panov, and Y.~Yanovich, ``Automatic Bitcoin address clustering,'' in \emph{Proc. IEEE ICMLA}, 2017, pp.~461--466.
+\bibitem{kalodner2020blocksci} H.~Kalodner \emph{et al.}, ``BlockSci: Design and applications of a blockchain analysis platform,'' in \emph{Proc. USENIX Security}, 2020, pp.~2721--2738.
+\bibitem{pickhardt2021optimally} R.~Pickhardt and S.~Richter, ``Optimally reliable \& cheap payment flows on the Lightning Network,'' arXiv:2107.05322, 2021.
+\bibitem{pickhardt2021security} R.~Pickhardt, S.~Tikhomirov, A.~Biryukov, and M.~Nowostawski, ``Security and privacy of Lightning Network payments with uncertain channel balances,'' arXiv:2103.08576, 2021.
+\bibitem{tikhomirov2020quantitative} S.~Tikhomirov, P.~Moreno-Sanchez, and M.~Maffei, ``A quantitative analysis of security, anonymity and scalability for the Lightning Network,'' in \emph{Proc. IEEE EuroS\&PW}, 2020, pp.~387--396.
+\bibitem{rohrer2019discharged} E.~Rohrer, J.~Malliaris, and F.~Tschorsch, ``Discharged payment channels: Quantifying the Lightning Network's resilience to topology-based attacks,'' in \emph{Proc. IEEE EuroS\&PW}, 2019, pp.~347--356.
+\bibitem{kappos2021empirical} G.~Kappos \emph{et al.}, ``An empirical analysis of privacy in the Lightning Network,'' in \emph{Financial Cryptography and Data Security}, LNCS vol.~12674, 2021, pp.~167--186.
+\bibitem{decker2020lnresearch} C.~Decker \emph{et al.}, ``lnresearch/topology: Lightning Network gossip archive,'' 2020. [Online]. Available: https://github.com/lnresearch/topology
+\bibitem{valko2025geolocated} D.~Valko and J.~Marx G\'omez, ``Geolocated Lightning Network topology snapshots: A dataset covering 2019--2023,'' \emph{Scientific Data}, 2025, doi:10.1038/s41597-025-06413-7.
+\bibitem{mempoolspace} The Mempool Open Source Project, ``mempool.space REST API,'' 2026. [Online]. Available: https://mempool.space/docs/api
+\bibitem{wilcoxon1945individual} F.~Wilcoxon, ``Individual comparisons by ranking methods,'' \emph{Biometrics Bulletin}, vol.~1, no.~6, pp.~80--83, 1945.
+\bibitem{kerby2014simple} D.~S.~Kerby, ``The simple difference formula: An approach to teaching nonparametric correlation,'' \emph{Comprehensive Psychology}, vol.~3, 2014.
+\bibitem{mcnemar1947note} Q.~McNemar, ``Note on the sampling error of the difference between correlated proportions or percentages,'' \emph{Psychometrika}, vol.~12, no.~2, pp.~153--157, 1947.
+\bibitem{holm1979simple} S.~Holm, ``A simple sequentially rejective multiple test procedure,'' \emph{Scandinavian J. Statistics}, vol.~6, no.~2, pp.~65--70, 1979.
+\end{thebibliography}
+
+\end{document}
