@@ -1,0 +1,39 @@
+"""UTXO selection comparison endpoints."""
+
+from fastapi import APIRouter
+
+from app.algorithms.utxo.branch_and_bound import branch_and_bound_select
+from app.algorithms.utxo.greedy import greedy_select
+from app.algorithms.utxo.weighted_optimizer import weighted_select
+from app.core.schemas import UTXOComparisonRequest, UTXOComparisonResponse
+
+router = APIRouter(prefix="/utxo", tags=["utxo"])
+
+
+@router.post("/compare", response_model=UTXOComparisonResponse)
+def compare_utxo_algorithms(request: UTXOComparisonRequest) -> UTXOComparisonResponse:
+    """Run UTXO algorithms on exactly the same wallet, amount, and simulated fee rate."""
+    shared = {
+        "utxos": request.utxos,
+        "payment_amount_sat": request.payment_amount_sat,
+        "fee_rate_sat_vb": request.fee_rate_sat_vb,
+        "recipient_script_type": request.recipient_script_type,
+    }
+    return UTXOComparisonResponse(
+        results=[
+            greedy_select(**shared, variant=request.greedy_variant),
+            branch_and_bound_select(
+                **shared,
+                max_search_nodes=request.max_search_nodes,
+                timeout_seconds=request.timeout_seconds,
+                maximum_utxo_set_size=request.maximum_utxo_set_size,
+            ),
+            weighted_select(
+                **shared,
+                weights=request.weighted_weights,
+                max_search_nodes=request.max_search_nodes,
+                timeout_seconds=request.timeout_seconds,
+                maximum_utxo_set_size=request.maximum_utxo_set_size,
+            ),
+        ]
+    )
