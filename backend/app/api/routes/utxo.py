@@ -6,7 +6,8 @@ from app.algorithms.utxo.branch_and_bound import branch_and_bound_select
 from app.algorithms.utxo.greedy import greedy_select
 from app.algorithms.utxo.waste_aware import waste_aware_select
 from app.algorithms.utxo.weighted_optimizer import weighted_select
-from app.core.schemas import UTXOComparisonRequest, UTXOComparisonResponse
+from app.core.schemas import ConsolidationAdviceRequest, UTXOComparisonRequest, UTXOComparisonResponse
+from app.services.consolidation import ConsolidationAdvice, advise_consolidation
 
 router = APIRouter(prefix="/utxo", tags=["utxo"])
 
@@ -38,4 +39,13 @@ def compare_utxo_algorithms(request: UTXOComparisonRequest) -> UTXOComparisonRes
             ),
             waste_aware_select(**shared, long_term_fee_rate=request.long_term_fee_rate),
         ]
+    )
+
+
+@router.post("/consolidation-advice", response_model=ConsolidationAdvice)
+def consolidation_advice(request: ConsolidationAdviceRequest) -> ConsolidationAdvice:
+    """Should the wallet sweep its small coins now? Reports the cost now and later either way."""
+    return advise_consolidation(
+        request.utxos, request.current_fee_rate, request.fee_rate_history,
+        min_coins=request.min_coins, keep=request.keep,
     )
