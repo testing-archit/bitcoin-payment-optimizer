@@ -1,0 +1,8 @@
+{
+  "title": "PayGraph: Joint Multi-Objective Optimization of Bitcoin On-Chain and Lightning Payments (code, data and paper)",
+  "upload_type": "software",
+  "creators": [{"name": "Gupta, Archit", "affiliation": "Bennett University"}],
+  "description": "Source code, experiment scripts, results and paper for PayGraph, a framework that jointly chooses the payment rail, coins, fee rate and Lightning route for Bitcoin payments, evaluated against Bitcoin Core and LND-style algorithms on real mainnet fee data, a real Lightning graph snapshot and signed test-network transactions.",
+  "license": "MIT",
+  "keywords": ["bitcoin", "lightning network", "coin selection", "fee estimation", "payment routing", "multi-objective optimization", "privacy"]
+}

@@ -3,8 +3,11 @@ message: "If you use this software or its results, please cite it as below."
 title: "PayGraph: Multi-Objective Bitcoin On-Chain and Lightning Payment Optimization"
 type: software
 authors:
-  - family-names: "Surname"   # TODO: replace before publishing
-    given-names: "Given Name"
+  - family-names: "Gupta"
+    given-names: "Archit"
+    affiliation: "Bennett University"
+license: MIT
+repository-code: "https://github.com/testing-archit/bitcoin-payment-optimizer"
 version: "1.0.0"
 date-released: "2026-12-03"
 keywords: [bitcoin, lightning-network, coin-selection, fee-estimation, routing, multi-objective-optimization]
