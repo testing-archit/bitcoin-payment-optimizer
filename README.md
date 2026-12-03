@@ -19,8 +19,14 @@ The dashboard labels four different classes of data:
 
 - Deterministic scenario generator with `random_seed`, eight presets, synthetic UTXOs, fee markets, and usable Lightning graph topologies.
 - Greedy, bounded Branch-and-Bound, and normalized weighted UTXO selection.
+- **Waste-aware selection (v2)**: scores Bitcoin Core's candidates (BnB, Knapsack, SRD, CoinGrinder) together with PayGraph's own, by Core's waste metric plus a change-privacy cost in satoshis. It consolidates small coins when fees are low and prefers changeless transactions (`app/algorithms/utxo/waste_aware.py`, `core_suite.py`).
+- **Consolidation advisor**: `POST /api/utxo/consolidation-advice` says whether fees are low enough to sweep small coins, and what that costs now versus later at the median and 90th-percentile rates.
+- **Recipient-aware sizing**: payments to Taproot, legacy and P2SH addresses are sized correctly; a Taproot output is 12 vB larger than SegWit, as measured on the test network.
 - Configurable transaction-vbytes approximation, dynamic fee estimator, confirmation probability model, and static-fee baseline.
+- **Economy fee mode**: `POST /api/fees/recent-window` gives a cost-first estimate from recent block history (a quantile of recent inclusion rates), cheaper but less reliable than the dynamic estimate.
 - Liquidity-filtered BFS, normalized-cost Dijkstra, K-shortest, and aggregate-unit min-cost-flow routing.
+- **PayGraph-UP routing (v2)**: Dijkstra on fee + attempt cost × (−ln success probability), both in satoshis, replacing the non-additive normalized blend.
+- **Multi-part payments (v2)**: splits a Lightning payment over up to 8 paths by min-cost flow, so payments larger than any single path's liquidity can still succeed.
 - Synthetic route dataset creation; Logistic Regression, Random Forest, and XGBoost-or-HistGradientBoosting model comparison with held-out metrics.
 - ML reliability diagnostics include shuffled cross-validation, Brier/ECE calibration metrics, permutation feature importance, and validation-only model selection.
 - Multi-objective normalization, Pareto frontier detection, configurable priority profiles, and explanations.
