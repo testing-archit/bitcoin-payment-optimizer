@@ -56,7 +56,7 @@ export function RoutingWorkbench() {
                 <strong style={{ display: "flex", alignItems: "center", gap: 6 }}>{selected?.route_id === r.route_id && <Zap size={13} color="var(--bolt)" />}{algorithmName(r.algorithm)}{best?.route_id === r.route_id && <span className="badge pareto" style={{ marginLeft: "auto" }}>Best</span>}</strong>
                 {r.feasible ? (
                   <>
-                    <span>{fmt.hops(r.hop_count)} · {r.routing_fee_sat.toFixed(2)} sat fee · {fmt.latency(r.latency_ms)}</span>
+                    <span>{(r.parts?.length ?? 0) > 1 ? `${r.parts!.length} parts (${r.parts!.map((p) => fmt.sat(p.amount_sat)).join(" + ")}) · up to ` : ""}{fmt.hops(r.hop_count)} · {r.routing_fee_sat.toFixed(2)} sat fee · {fmt.latency(r.latency_ms)}</span>
                     <div className="score-bar" style={{ marginTop: 4 }}><motion.div initial={{ width: 0 }} animate={{ width: `${r.predicted_success_probability * 100}%` }} transition={{ duration: 0.8, delay: 0.3 + i * 0.06 }} style={{ background: "linear-gradient(90deg,#ffd84d,#f7931a)" }} /></div>
                     <span>{fmt.pct(r.predicted_success_probability)} predicted success · {r.runtime_ms.toFixed(2)} ms</span>
                   </>
