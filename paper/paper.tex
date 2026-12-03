@@ -47,9 +47,9 @@ email@institution.edu}
 %=====================================================================
 A Bitcoin payment involves four coupled decisions: the rail (on-chain or Lightning), the coins to spend, the fee rate and the route. We present PayGraph, an open framework that ranks strategies across all four by normalized cost, failure risk, latency and privacy risk. We evaluate each component against a re-implementation of the production algorithm for its sub-problem, on public real data.
 
-On 6,048 replayed mainnet blocks, PayGraph's fee estimator met a 3-block target in 97.9--99.2\% of blocks, compared with 81.9--89.2\% for a Bitcoin-Core-like estimator, but paid 1.7--2.3$\times$ the hindsight-optimal fee. Against Bitcoin Core's coin-selection suite, PayGraph paid \coinfeesavea--\coinfeesavec\% lower fees. However, a chain-analysis adversary identified its change in up to 85\% of payments, and over three years of real fees it accumulated 6.5$\times$ as many coins. Fee-aware consolidation cut the high-fee cost of those coins by 20\% but raised the expected cost.
+On 6,048 replayed mainnet blocks, PayGraph's fee estimator met a 3-block target in 97.9--99.2\% of blocks, compared with 81.9--89.2\% for a Bitcoin-Core-like estimator, but paid 1.7--2.3$\times$ the hindsight-optimal fee. Against Bitcoin Core's coin-selection suite, PayGraph paid \coinfeesavea--\coinfeesavec\% lower fees. However, a chain-analysis adversary identified its change in up to 85\% of payments, and over three years of real fees it accumulated 6.5$\times$ as many coins. Acting on these findings, a waste-aware selector with a change-privacy cost matched Core's waste and change privacy and ended with the fewest coins of any policy (\longpgwastefinal{} vs.\ \longcorefinal).
 
-On a real \lnnodes-node Lightning snapshot with hidden balances, our uncertainty-priced router needed fewer attempts than fee-only, hop-count and LND-style routing at near-minimal fees. Min-cost-flow multi-part payments, however, delivered up to 32 percentage points more payments than any single-path router. A learned route re-ranker reached AUC \mlauc{} but did not improve success. Signed test-network transactions showed that the size model underestimates Taproot payments by 12\,vB.
+On a real \lnnodes-node Lightning snapshot with hidden balances, our uncertainty-priced router needed fewer attempts than fee-only, hop-count and LND-style routing at near-minimal fees. Min-cost-flow multi-part payments, however, delivered up to 32 percentage points more payments than any single-path router. A learned re-ranker (AUC \mlauc) did not improve success. Signed test-network transactions showed that the size model underestimates Taproot payments by 12\,vB.
 
 All comparisons use paired tests with Holm correction, and one script regenerates every result.
 \end{abstract}
@@ -114,6 +114,7 @@ All comparisons use paired tests with Holm correction.
 \item PayGraph-UP, a router that prices uncertainty in satoshis and replaces a non-additive normalized edge cost. We also add a logistic route re-ranker trained on simulated attempts.
 \item A longitudinal economic-cost metric that charges a wallet for the coins it leaves behind, and a fee-aware consolidation policy evaluated with it.
 \item Two bugs that the real-data evaluation exposed: a changeless-transaction accounting error, and a flow-decomposition error in our first multi-part-payment baseline.
+\item PayGraph v2, which implements the design implications of this evaluation: waste-aware coin selection with a change-privacy cost, a cost-first fee mode, multi-part payments by default, and recipient-aware sizing, evaluated with the same experiments (Section~\ref{sec:v2}).
 \item A test-network campaign of \tncount{} signed transactions that measures the size model's error by script type.
 \item A reproducible artifact.
 \end{enumerate}
@@ -443,6 +444,8 @@ Table~\ref{tab:coin} shows a clear trade-off.
 
 The weighted selector's privacy heuristic counts inputs, not change. It therefore optimizes the wrong privacy signal.
 
+\textbf{The waste-aware selector (v2) closes the gap.} PayGraph v2 scores Core's candidates together with its own enumeration by waste plus a change-privacy cost equal to the cost of creating and later spending a change output (Section~\ref{sec:v2}). Its waste matched Core's (\wpgwastewastea, \wpgwastewasteb{} and \wpgwastewastec{} vs.\ \wcorefinalwastea, \wcorefinalwasteb{} and \wcorefinalwastec{} sat; no significant difference), and the adversary identified \wpgwastecia\%, \wpgwastecib\% and \wpgwastecic\% of its payments, against \wcorefinalcia\%, \wcorefinalcib\% and \wcorefinalcic\% for Core. With the privacy cost set to zero it had significantly \emph{lower} waste than Core in the 12- and 50-coin wallets (Holm $p<0.001$), but more identifiable change. v2 gives up v1's fee savings: it pays Core-level fees in exchange for Core-level waste and privacy.
+
 \textbf{Running Core as a reference found a bug.} Before the changeless-accounting fix (Section~\ref{sec:problem}), up to 43\% of Core's picks appeared infeasible under PayGraph's own cost model. The cause was PayGraph's model, not Core.
 
 %---------------------------------------------------------------------
@@ -474,6 +477,7 @@ Policy & Pay & Cons. & $\overline{\text{UTXO}}$ & End & Econ. & Econ.$_{90}$ \\
 \addplot[cA, thick] table[x=t, y=pg_weighted] {generated/long_utxos.dat}; \addlegendentry{PayGraph Weighted}
 \addplot[cB, thick] table[x=t, y=core] {generated/long_utxos.dat}; \addlegendentry{Bitcoin Core}
 \addplot[cC, thick] table[x=t, y=pg_weighted_c] {generated/long_utxos.dat}; \addlegendentry{Weighted + consolidation}
+\addplot[cD, thick, dashed] table[x=t, y=pg_waste] {generated/long_utxos.dat}; \addlegendentry{Waste-aware (v2)}
 \end{axis}
 \end{tikzpicture}
 \caption{Wallet fragmentation over three years of real fees.}
@@ -491,6 +495,8 @@ Core spends more inputs while fees are low, which is the purpose of its long-ter
 \textbf{Consolidation hedges risk but costs more on average.} Fee-aware consolidation ran \longpgweightedccons{} times per wallet. It held the mean coin count below Core's and cut the high-fee cost of PayGraph Weighted by 20\% (\longpgweightedcostp k $\rightarrow$ \longpgweightedccostp k). It raised the expected cost by about 8\% (Holm $p$ \pcvsnonceconomiccost).
 
 In this low-fee period, consolidating early was a hedge that did not pay off. Coins received after the last cheap window remain unconsolidated at the end, which explains the end count of \longpgweightedcfinal.
+
+\textbf{Waste-aware selection avoids fragmentation without consolidating.} The v2 selector ended with \longpgwastefinal{} coins, the fewest of any policy, and never needed a separate consolidation. Its expected economic cost was 1.5\% above Core's (\longpgwastecost k vs.\ \longcorecost k sat; Holm $p$ \ppgwastevscoreeconomiccost), largely the price of its change-privacy cost, and its high-fee cost did not differ significantly (\longpgwastecostp k vs.\ \longcorecostp k; $p$ \ppgwastevscoreeconomiccostpninezero).
 
 %---------------------------------------------------------------------
 \subsection{RQ4: Routing on the real Lightning graph}
@@ -593,6 +599,7 @@ Lightning's share fell from 98\% to 25\% only when nearly all weight was on fail
 \addplot[cE, thick, mark=*, mark size=1pt] table[x=n, y=greedy] {generated/scale_wallet.dat}; \addlegendentry{Greedy}
 \addplot[cA, thick, mark=square*, mark size=1pt] table[x=n, y=bnb] {generated/scale_wallet.dat}; \addlegendentry{PG BnB}
 \addplot[cB, thick, mark=triangle*, mark size=1pt] table[x=n, y=core] {generated/scale_wallet.dat}; \addlegendentry{Core suite}
+\addplot[cD, thick, dashed, mark=diamond*, mark size=1pt] table[x=n, y=waste] {generated/scale_wallet.dat}; \addlegendentry{Waste-aware (v2)}
 \nextgroupplot[title={Routing}, xlabel={Graph size (nodes)}]
 \addplot[cA, thick, mark=*, mark size=1pt] table[x=n, y=single] {generated/scale_graph.dat}; \addlegendentry{PayGraph-UP}
 \addplot[cD, thick, mark=square*, mark size=1pt] table[x=n, y=cand] {generated/scale_graph.dat}; \addlegendentry{5 candidates}
@@ -605,7 +612,7 @@ Lightning's share fell from 98\% to 25\% only when nearly all weight was on fail
 
 \textbf{Scalability (Fig.~\ref{fig:scale}).} All components are fast enough for interactive use.
 \begin{itemize}
-\item \emph{Coin selection.} PayGraph's BnB and Weighted selectors stayed between 32 and 48~ms from 25 to 1,000 coins. Pruning kept the search near $10^4$ nodes, and the $10^5$-node bound was never hit. The Core suite grew roughly linearly, to 169~ms at 1,000 coins, because Knapsack runs 1,000 passes.
+\item \emph{Coin selection.} PayGraph's BnB and Weighted selectors stayed between 33 and 50~ms from 25 to 1,000 coins. Pruning kept the search near $10^4$ nodes, and the $10^5$-node bound was never hit. The Core suite grew roughly linearly, to 159~ms at 1,000 coins, because Knapsack runs 1,000 passes. The v2 waste-aware selector, which runs the Core suite and PayGraph's enumeration, took 178~ms.
 \item \emph{Routing.} On the full \lnscc-node graph (128,388 directed channels), one PayGraph-UP search took 39~ms, generating five candidates 191~ms, and one MPP min-cost-flow round 100~ms.
 \end{itemize}
 
@@ -651,6 +658,16 @@ The joint optimizer's main value is choosing the \emph{rail} (RQ5). Each compone
 \item Account for recipient script types in size estimates.
 \end{enumerate}
 
+\textbf{PayGraph v2.}\label{sec:v2} We implemented all five in the released system, with tests:
+\begin{enumerate}
+\item \emph{Waste-aware selection.} The selector pools Core's four algorithms with PayGraph's bounded enumeration and Greedy, and picks the candidate with the lowest waste plus, if it creates change, a change-privacy cost $c_p$ (default: the cost of creating and later spending a change output, so change is charged twice). With $c_p{=}0$ its waste is never above Core's on the same wallet, by construction.
+\item \emph{Economy fee mode.} An endpoint returns the recent-window quantile estimate of RQ1, so users can pick a point on the reliability--cost frontier. The experiment now calls this production code; its results are unchanged.
+\item \emph{Consolidation advice.} The RQ3 policy is exposed as an advisor that reports the cost of sweeping now against the median and 90th-percentile cost later.
+\item \emph{Routing.} PayGraph-UP and min-cost-flow multi-part payments replace the normalized-cost router in strategy generation, so large payments are split by default.
+\item \emph{Recipient-aware sizing.} Outputs are sized for P2WPKH, P2TR, P2PKH, P2SH and P2WSH recipients.
+\end{enumerate}
+RQ2 and RQ3 report the v2 selector. Its result is the honest one: it reaches parity with Core on waste and change privacy and keeps the wallet smallest over three years, but it does not beat Core on expected cost.
+
 \textbf{Threats to validity.}
 \begin{itemize}
 \item \emph{Fee replay.} Fee replay uses per-block percentiles as inclusion thresholds; it ignores mempool arrival times and replace-by-fee.
@@ -674,9 +691,9 @@ We evaluated PayGraph, a joint multi-objective optimizer for Bitcoin payments, a
 \item fee against change privacy and fragmentation in coin selection;
 \item single-path against multi-part routing.
 \end{itemize}
-Two bugs found only by comparing with production algorithms show that the evaluation itself was valuable. Future work:
+Two bugs found only by comparing with production algorithms show that the evaluation itself was valuable, and PayGraph v2 turns its findings into a selector that matches Core on waste and privacy. Future work:
 \begin{itemize}
-\item make the coin-selection objective waste-aware;
+\item learn the change-privacy cost from the adversary's success instead of fixing it;
 \item learn routing from real payment outcomes;
 \item evaluate against live mainnet mempool data and current Lightning snapshots.
 \end{itemize}
