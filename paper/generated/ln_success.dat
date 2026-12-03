@@ -1,0 +1,4 @@
+tier bfs cheapest lnd_apriori paygraph_v1 paygraph_up paygraph_ml pickhardt_mpp
+50 96.67 96.67 96.67 96.67 96.67 96.67 100.00
+250 90.00 90.00 90.33 90.33 90.33 90.33 99.33
+1000 67.00 61.00 66.67 67.00 67.00 67.00 99.00
