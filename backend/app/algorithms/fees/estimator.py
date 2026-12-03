@@ -152,3 +152,33 @@ def static_fee_baseline(
         model_label="Static baseline (illustrative simulation)",
     )
 
+
+MIN_RELAY_FEE_RATE = 1.0
+
+
+def estimate_recent_window_fee(
+    recent_inclusion_rates: list[float],
+    target_confirmation_blocks: int,
+    quantile: float = 0.90,
+    window_blocks: int = 72,
+) -> float:
+    """PayGraph-RW ("economy" mode): a cost-first estimate from recent block history.
+
+    `recent_inclusion_rates` holds, oldest first, the lowest fee rate that made it into each
+    recent block (for example each block's 10th-percentile rate). For every start block in the
+    last `window_blocks`, take the lowest rate that would have confirmed within the target; return
+    the `quantile` of those. On 6,048 replayed mainnet blocks this traced the reliability-cost
+    frontier (paper, Fig. 2): q=0.9 met a 3-block target 85-92% of the time at 1.2-1.4x the
+    hindsight optimum, against 98-99% at 1.7-2.3x for the dynamic estimator.
+    """
+    if not 0 < quantile < 1:
+        raise ValueError("quantile must be in (0, 1)")
+    rates = np.asarray(recent_inclusion_rates, dtype=float)
+    k = max(1, target_confirmation_blocks)
+    if len(rates) == 0:
+        raise ValueError("recent_inclusion_rates must not be empty")
+    if len(rates) < k:
+        return float(max(MIN_RELAY_FEE_RATE, rates[-1]))
+    starts = np.arange(max(0, len(rates) - window_blocks - k + 1), len(rates) - k + 1)
+    mins = np.array([rates[j : j + k].min() for j in starts])
+    return float(max(MIN_RELAY_FEE_RATE, np.quantile(mins, quantile)))
