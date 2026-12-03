@@ -1,0 +1,23 @@
+.DS_Store
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+backend/bitcoin_optimizer.db
+data/generated/*
+!data/generated/.gitkeep
+!data/generated/testnet_transactions.jsonl
+data/models/*
+!data/models/.gitkeep
+data/exports/*
+!data/exports/.gitkeep
+frontend/node_modules/
+frontend/.next/
+frontend/.env.local
+
+# Large public datasets: fetched by research/reproduce.sh
+data/historical/
+frontend/tsconfig.tsbuildinfo
+.DS_Store
