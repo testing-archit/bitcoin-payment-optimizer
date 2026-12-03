@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from app.algorithms.utxo.branch_and_bound import branch_and_bound_select
 from app.algorithms.utxo.greedy import greedy_select
+from app.algorithms.utxo.waste_aware import waste_aware_select
 from app.algorithms.utxo.weighted_optimizer import weighted_select
 from app.core.schemas import UTXOComparisonRequest, UTXOComparisonResponse
 
@@ -35,5 +36,6 @@ def compare_utxo_algorithms(request: UTXOComparisonRequest) -> UTXOComparisonRes
                 timeout_seconds=request.timeout_seconds,
                 maximum_utxo_set_size=request.maximum_utxo_set_size,
             ),
+            waste_aware_select(**shared, long_term_fee_rate=request.long_term_fee_rate),
         ]
     )
