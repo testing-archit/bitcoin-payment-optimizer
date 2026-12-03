@@ -35,6 +35,7 @@ export function StrategyCard({ strategy, maxScore, index }: { strategy: Strategy
 export function PaymentOptimizer() {
   const [scenario, setScenario] = useState<Scenario>();
   const [amount, setAmount] = useState(100000);
+  const [recipient, setRecipient] = useState("p2wpkh");
   const [profile, setProfile] = useState<Profile>("balanced");
   const [models, setModels] = useState<ModelReport[]>([]);
   const [modelId, setModelId] = useState("");
@@ -52,7 +53,7 @@ export function PaymentOptimizer() {
     const id = ++requestId.current;
     setLoading(true); setError(undefined);
     try {
-      const output = await api.recommend(scenario.scenario_id, { amount_sat: amount, urgency: scenario.payment_request.urgency, target_confirmation_blocks: 3, preferred_mode: "auto", optimization_profile: nextProfile }, modelId || undefined);
+      const output = await api.recommend(scenario.scenario_id, { amount_sat: amount, urgency: scenario.payment_request.urgency, target_confirmation_blocks: 3, preferred_mode: "auto", optimization_profile: nextProfile, recipient_script_type: recipient }, modelId || undefined);
       // Ignore responses that were overtaken by a newer request (e.g. rapid profile switching).
       if (id === requestId.current) { setResult(output); setResultProfile(nextProfile); }
     }
@@ -80,6 +81,7 @@ export function PaymentOptimizer() {
       <Card delay={0.05}>
         <div className="toolbar">
           <label className="field" style={{ flex: "0 1 180px" }}>Payment (sat)<input type="number" value={amount} onChange={(e) => setAmount(Number(e.target.value))} /></label>
+          <label className="field" style={{ flex: "0 1 200px" }} title="The recipient's address type changes the transaction size: a Taproot output is 12 vB larger than SegWit.">Recipient address<select value={recipient} onChange={(e) => setRecipient(e.target.value)}><option value="p2wpkh">SegWit (bc1q…)</option><option value="p2tr">Taproot (bc1p…)</option><option value="p2pkh">Legacy (1…)</option><option value="p2sh">Script hash (3…)</option></select></label>
           <label className="field" style={{ flex: "0 1 220px" }}>Reliability model<select value={modelId} onChange={(e) => setModelId(e.target.value)}><option value="">Deterministic fallback</option>{models.map((m) => <option value={m.model_id} key={m.model_id}>{m.model_name} · {m.model_id.slice(0, 6)}</option>)}</select></label>
           <div className="field" style={{ flex: "2 1 420px" }}>Priority profile<Segmented id="profile" options={PROFILES} value={profile} onChange={changeProfile} /></div>
           <Button onClick={() => run()} loading={loading}>{!loading && <Sparkles size={16} />}Optimize</Button>
