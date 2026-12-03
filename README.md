@@ -281,3 +281,18 @@ Known simplifications: this is a single-key, single-address wallet, so change re
 ## Data-provider interfaces
 
 `BitcoinDataProvider` and `LightningDataProvider` define read-only boundaries. The synthetic providers power the simulation. `LiveTestnetProvider` (`app/testnet/service.py`) implements `BitcoinDataProvider` against a public Esplora explorer. Signing lives only in `app/testnet`.
+
+## Citation and licence
+
+If you use PayGraph or its results, please cite:
+
+```bibtex
+@misc{gupta2026paygraph,
+  author = {Archit Gupta},
+  title  = {{PayGraph}: Joint Multi-Objective Optimization of Bitcoin On-Chain and Lightning Payments, Evaluated Against Production Algorithms on Real Data},
+  year   = {2026},
+  howpublished = {\url{https://github.com/testing-archit/bitcoin-payment-optimizer}}
+}
+```
+
+Released under the [MIT licence](LICENSE).
