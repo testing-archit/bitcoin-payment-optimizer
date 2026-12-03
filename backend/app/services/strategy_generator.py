@@ -10,9 +10,12 @@ from app.algorithms.fees.estimator import (
 from app.algorithms.routing.bfs_router import bfs_route
 from app.algorithms.routing.dijkstra_router import dijkstra_route
 from app.algorithms.routing.k_shortest_router import k_shortest_routes
-from app.algorithms.routing.min_cost_flow_router import min_cost_flow_route
+from app.algorithms.routing.multipart_router import multipart_route
+from app.algorithms.routing.uncertainty_router import uncertainty_priced_route
+from app.algorithms.fees.size_model import estimate_vbytes
 from app.algorithms.utxo.branch_and_bound import branch_and_bound_select
 from app.algorithms.utxo.greedy import greedy_select
+from app.algorithms.utxo.waste_aware import waste_aware_select
 from app.algorithms.utxo.weighted_optimizer import weighted_select
 from app.core.schemas import (
     PaymentRail,
@@ -74,22 +77,34 @@ def _onchain_strategy(
 
 
 def generate_onchain_strategies(payment: PaymentRequest, scenario: Scenario) -> list[PaymentStrategy]:
-    """Combine selection baselines with economical, standard, and urgent dynamic fee choices."""
+    """Combine selection baselines with economical, standard, and urgent dynamic fee choices.
+
+    Sizes account for the recipient's script type (a Taproot payment output is 12 vB larger
+    than P2WPKH, as measured on the test network)."""
+    recipient = payment.recipient_script_type
+    typical_vbytes = estimate_vbytes(scenario.wallet_utxos[:1] or [], 2, recipient_script_type=recipient) if scenario.wallet_utxos else 141
     economical_fee = estimate_dynamic_fee(
-        scenario.mempool_state, 141, "low", min(144, payment.target_confirmation_blocks + 4)
+        scenario.mempool_state, typical_vbytes, "low", min(144, payment.target_confirmation_blocks + 4)
     )
     standard_fee = estimate_dynamic_fee(
-        scenario.mempool_state, 141, payment.urgency, payment.target_confirmation_blocks
+        scenario.mempool_state, typical_vbytes, payment.urgency, payment.target_confirmation_blocks
     )
-    urgent_fee = estimate_dynamic_fee(scenario.mempool_state, 141, "urgent", 1)
+    urgent_fee = estimate_dynamic_fee(scenario.mempool_state, typical_vbytes, "urgent", 1)
     economical_selection = greedy_select(
-        scenario.wallet_utxos, payment.amount_sat or 0, economical_fee.recommended_fee_rate_sat_vb, "smallest_sufficient"
+        scenario.wallet_utxos, payment.amount_sat or 0, economical_fee.recommended_fee_rate_sat_vb, "smallest_sufficient",
+        recipient_script_type=recipient,
     )
     balanced_selection = branch_and_bound_select(
-        scenario.wallet_utxos, payment.amount_sat or 0, standard_fee.recommended_fee_rate_sat_vb
+        scenario.wallet_utxos, payment.amount_sat or 0, standard_fee.recommended_fee_rate_sat_vb,
+        recipient_script_type=recipient,
     )
     urgent_selection = weighted_select(
-        scenario.wallet_utxos, payment.amount_sat or 0, urgent_fee.recommended_fee_rate_sat_vb
+        scenario.wallet_utxos, payment.amount_sat or 0, urgent_fee.recommended_fee_rate_sat_vb,
+        recipient_script_type=recipient,
+    )
+    waste_aware_selection = waste_aware_select(
+        scenario.wallet_utxos, payment.amount_sat or 0, standard_fee.recommended_fee_rate_sat_vb,
+        recipient_script_type=recipient, seed=scenario.random_seed or 0,
     )
     return [
         _onchain_strategy(
@@ -112,6 +127,13 @@ def generate_onchain_strategies(payment: PaymentRequest, scenario: Scenario) -> 
             payment=payment,
             scenario=scenario,
             fee_rate_sat_vb=urgent_fee.recommended_fee_rate_sat_vb,
+        ),
+        _onchain_strategy(
+            name="On-chain waste-aware (privacy-preserving)",
+            selection=waste_aware_selection,
+            payment=payment,
+            scenario=scenario,
+            fee_rate_sat_vb=standard_fee.recommended_fee_rate_sat_vb,
         ),
     ]
 
@@ -192,17 +214,11 @@ def generate_lightning_strategies(
     amount = payment.amount_sat or 0
     shared = (scenario.lightning_graph, amount)
     routes = [
+        # proposed routers first: when two routers find the same path, it keeps the first name
+        ("Lightning PayGraph-UP (uncertainty-priced)", uncertainty_priced_route(*shared)),
+        ("Lightning multi-part payment (min-cost flow)", multipart_route(*shared)),
         ("Lightning cheapest Dijkstra", dijkstra_route(*shared, RoutingWeights())),
         ("Lightning lowest-hop BFS baseline", bfs_route(*shared, RoutingWeights())),
-        (
-            "Lightning reliability-aware Dijkstra",
-            dijkstra_route(
-                *shared,
-                RoutingWeights(fee_component=0.35, lambda_risk=2.2, mu_latency=0.45),
-                algorithm_name="reliability_aware_dijkstra",
-            ),
-        ),
-        ("Lightning min-cost flow", min_cost_flow_route(*shared, RoutingWeights())),
     ]
     routes.extend(
         (f"Lightning K-shortest alternative {index}", route)
