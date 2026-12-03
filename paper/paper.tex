@@ -194,11 +194,11 @@ Pareto-optimal candidates are marked, but the marking never overrides the user's
   box/.style={draw, rounded corners=2pt, minimum height=0.62cm, align=center, inner sep=3pt},
   arr/.style={-{Stealth[length=2mm]}, thin}]
 \node[box, minimum width=7.6cm, fill=gray!10] (seed) {Payment request + wallet + fee market + channel graph};
-\node[box, below=0.5cm of seed, xshift=-2.6cm, minimum width=2.2cm] (utxo) {Coin selection\\(Greedy, BnB, Weighted)};
-\node[box, below=0.5cm of seed, minimum width=2.2cm] (fee) {Fee estimation\\(target $k$)};
-\node[box, below=0.5cm of seed, xshift=2.6cm, minimum width=2.2cm] (route) {Routing\\(PayGraph-UP, MPP)};
-\node[box, below=0.35cm of route, minimum width=2.2cm] (ml) {ML re-rank};
-\node[box, below=1.55cm of fee, minimum width=7.6cm] (cand) {On-chain and Lightning candidate strategies};
+\node[box, below=0.5cm of seed, xshift=-2.75cm, text width=2.35cm] (utxo) {Coin selection\\{\scriptsize Greedy, BnB, Weighted, Waste-aware}};
+\node[box, below=0.5cm of seed, text width=2.35cm] (fee) {Fee estimation\\{\scriptsize dynamic or economy, target $k$}};
+\node[box, below=0.5cm of seed, xshift=2.75cm, text width=2.35cm] (route) {Routing\\{\scriptsize \mbox{PayGraph-UP},\\ multi-part}};
+\node[box, below=0.35cm of route, text width=2.35cm] (ml) {ML re-rank};
+\node[box, below=1.75cm of fee, minimum width=7.6cm] (cand) {On-chain and Lightning candidate strategies};
 \node[box, below=0.35cm of cand, minimum width=7.6cm, fill=blue!8] (rank) {Normalize $\rightarrow$ Pareto marking $\rightarrow$ weighted rank $\rightarrow$ explanation};
 \node[box, below=0.35cm of rank, minimum width=7.6cm, fill=gray!10] (cons) {Wallet maintenance: fee-aware consolidation};
 \draw[arr] (seed.south -| utxo) -- (utxo); \draw[arr] (seed) -- (fee); \draw[arr] (seed.south -| route) -- (route);
