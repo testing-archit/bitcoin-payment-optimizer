@@ -90,7 +90,8 @@ def coin_tables():
     a = common.load("e3_coinselect")["analysis"]
     names = {"pg_greedy": "PayGraph Greedy", "pg_bnb": "PayGraph BnB", "pg_weighted": "PayGraph Weighted",
              "core_bnb": "Core BnB$^\\dagger$", "core_knapsack": "Core Knapsack", "core_srd": "Core SRD",
-             "core_final": "Core (min-waste pick)"}
+             "core_final": "Core (min-waste pick)", "pg_waste0": "PG Waste-aware, $c_p{=}0$",
+             "pg_waste": "PG Waste-aware (v2)"}
     lines = []
     for size in ["12", "50", "200"]:
         b = a[size]
@@ -109,6 +110,12 @@ def coin_tables():
         macro(f"coinfeesave{['a','b','c'][['12','50','200'].index(size)]}", fmt((fee_core - fee_pg) / fee_core * 100))
         macro(f"coinbnbci{['a','b','c'][['12','50','200'].index(size)]}", fmt(b["methods"]["pg_bnb"]["change_identified"]["mean"] * 100, 0))
         macro(f"corefinalci{['a','b','c'][['12','50','200'].index(size)]}", fmt(b["methods"]["core_final"]["change_identified"]["mean"] * 100, 0))
+        tag = ['a', 'b', 'c'][['12', '50', '200'].index(size)]
+        for key in ("pg_waste", "pg_waste0", "core_final"):
+            m = b["methods"][key]
+            macro(f"w{key.replace('_', '').replace('0', 'zero')}waste{tag}", fmt(m["waste"]["mean"], 0))
+            macro(f"w{key.replace('_', '').replace('0', 'zero')}ci{tag}", fmt(m["change_identified"]["mean"] * 100, 0))
+            macro(f"w{key.replace('_', '').replace('0', 'zero')}fee{tag}", fmt(m["fee_sat"]["mean"], 0))
 
 
 # --- E10 synthetic head-to-head ------------------------------------------------------------------
@@ -193,7 +200,7 @@ def ln_tables():
 def long_tables():
     d = common.load("e6_longitudinal")
     names = {"pg_greedy": "Largest-first", "pg_weighted": "PG Weighted", "core": "Core suite",
-             "pg_weighted_c": "PG Weighted + consol."}
+             "pg_weighted_c": "PG Weighted + consol.", "pg_waste": "PG Waste-aware (v2)"}
     lines = []
     for key, label in names.items():
         s = d["summary"][key]
