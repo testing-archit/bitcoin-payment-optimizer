@@ -1,0 +1,438 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta,fit,shapes.geometric}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.17}
+\usepackage[hidelinks]{hyperref}
+
+\begin{document}
+
+\title{PayGraph: A Reproducible Multi-Objective Framework for Optimizing Bitcoin On-Chain and Lightning Network Payments}
+
+% TODO: replace with real author details before submission.
+\author{\IEEEauthorblockN{Author Name}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering} \\
+\textit{Institution Name}\\
+City, India \\
+email@institution.edu}
+\and
+\IEEEauthorblockN{Supervisor Name}
+\IEEEauthorblockA{\textit{Department of Computer Science and Engineering} \\
+\textit{Institution Name}\\
+City, India \\
+email@institution.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+A Bitcoin payment involves several coupled decisions. The sender chooses a settlement rail (on-chain or the Lightning Network) and a set of unspent transaction outputs (UTXOs) to spend. They also choose a fee rate, and on Lightning a route through a liquidity-constrained channel graph. Wallets usually make these decisions in isolation with fixed heuristics. We present \emph{PayGraph}, an open, seed-reproducible research framework that generates on-chain and Lightning candidates jointly. It scores the feasible candidates on four objectives: cost, failure risk, latency and a labelled privacy-risk heuristic. It then ranks them through min--max normalization, Pareto filtering and user-selectable weight profiles. PayGraph implements Greedy, bounded Branch-and-Bound and weighted UTXO selection; a percentile-based dynamic fee estimator; BFS, Dijkstra, Yen K-shortest and min-cost-flow routing; and a machine-learning route-reliability estimator. We ran 30 paired seeds under each of eight market presets (240 scenarios). On the shared normalized scale, the optimizer outscored a conventional largest-first, fixed-fee wallet in 239 of 240 scenarios. It reduced mean fees by 78.8\% to 97.4\% depending on the preset. The results also expose real trade-offs. Under low congestion, the chosen Lightning routes were 9.5 to 9.8 percentage points less likely to succeed than a calm on-chain payment. A cost-only objective lowers fees by 11.4\% but raises failure risk by 3.9 points. A logistic-regression reliability model reached a held-out ROC-AUC of 0.794 with an expected calibration error of 0.040. Two transactions broadcast on a public test network matched the transaction-size model exactly (141~vB).
+\end{abstract}
+
+\begin{IEEEkeywords}
+Bitcoin, Lightning Network, coin selection, fee estimation, payment routing, multi-objective optimization, Pareto frontier, machine learning
+\end{IEEEkeywords}
+
+%=====================================================================
+\section{Introduction}
+%=====================================================================
+Bitcoin has two widely used payment rails. On-chain transactions settle in blocks produced roughly every ten minutes. Their cost is set by an auction for block space, so fees can rise by more than an order of magnitude during congestion~\cite{easley2019mining,moser2015trends}. The Lightning Network~\cite{poon2016lightning} moves small payments off-chain through a graph of payment channels. Those payments complete in well under a second for a fraction of the fee. They can still fail when no path has enough liquidity in the required direction~\cite{pickhardt2021optimally,tikhomirov2020quantitative}.
+
+Even a single payment therefore involves several coupled decisions:
+\begin{enumerate}
+\item \textbf{Rail}: settle on-chain or over Lightning;
+\item \textbf{Coin selection}: which UTXOs to spend, which sets transaction size, change and privacy exposure~\cite{erhardt2016evaluation,meiklejohn2013fistful};
+\item \textbf{Fee rate}: how much to bid for block space against a confirmation target;
+\item \textbf{Route}: which channel path to use, trading routing fees against hop count, latency and success probability.
+\end{enumerate}
+Most wallets make each decision on its own with a fixed rule, for example ``largest coins first at a hard-coded fee rate.'' These choices interact. A cheap coin selection can raise privacy risk. A cheap route can be unreliable. During congestion a fixed fee may simply fail to confirm in time. No single algorithm is best across every wallet state, fee market and user priority.
+
+This paper asks: \emph{How does the performance of payment-optimization algorithms change with wallet structure, fee congestion, Lightning liquidity, payment size and user priorities?} To answer it reproducibly, we built \emph{PayGraph}. It is a local-first framework in which every input (wallet, mempool and channel graph) is generated from one random seed. Each algorithm is evaluated on exactly the same state. Our contributions are:
+\begin{itemize}
+\item A \textbf{joint candidate-generation and ranking pipeline} that composes coin selection, fee estimation and route search into complete on-chain and Lightning strategies. Candidates are ranked by min--max normalized multi-objective scoring with Pareto-dominance marking and five priority profiles (Section~\ref{sec:method}).
+\item \textbf{Implementations of eleven algorithms} across three sub-problems, with explicit bounds and fallbacks (Section~\ref{sec:method}).
+\item A \textbf{fair, seed-paired experimental methodology} with 95\% confidence intervals. It covers coin selection, routing, fee estimation, ablations and a head-to-head against a conventional wallet baseline (Section~\ref{sec:eval}).
+\item A \textbf{calibrated ML route-reliability estimator} trained with validation-only model selection (Section~\ref{sec:ml}).
+\item A \textbf{live test-network validation} of the transaction-size model. Real signed transactions were broadcast with strict test-network-only safeguards (Section~\ref{sec:testnet}).
+\end{itemize}
+
+The rest of the paper is organized as follows. Section~\ref{sec:related} reviews related work. Section~\ref{sec:problem} formalizes the problem. Section~\ref{sec:method} describes the system, and Section~\ref{sec:impl} its implementation. Section~\ref{sec:eval} reports the experiments. Section~\ref{sec:discussion} discusses limitations, and Section~\ref{sec:conclusion} concludes.
+
+%=====================================================================
+\section{Background and Related Work}\label{sec:related}
+%=====================================================================
+\subsection{Bitcoin transactions and fees}
+Bitcoin uses the UTXO model~\cite{nakamoto2008bitcoin}. A transaction consumes whole previous outputs as inputs and creates new outputs, usually a payment and a \emph{change} output back to the sender. Since SegWit~\cite{bip141}, fees are quoted per virtual byte (vB). Miners prioritize transactions by fee rate, so the fee needed to confirm within $k$ blocks depends on mempool backlog. Empirical studies document how strongly fees fluctuate and how they are set~\cite{moser2015trends,easley2019mining}.
+
+\subsection{Coin selection}
+Coin selection is a subset-sum variant with extra objectives. Erhardt~\cite{erhardt2016evaluation} evaluated selection strategies and proposed a Branch-and-Bound search for change-free (``exact-match'') solutions, which Bitcoin Core later adopted. Spending several inputs together links them under the common-input-ownership heuristic. This heuristic underpins large-scale address clustering~\cite{meiklejohn2013fistful}, so coin selection also affects privacy.
+
+\subsection{Lightning routing}
+Lightning~\cite{poon2016lightning} forwards payments along paths of bidirectional channels. Each hop charges a base plus proportional fee. Senders do not know channel balances, so routing is uncertain. Pickhardt and Richter~\cite{pickhardt2021optimally} model success probability from channel capacity and solve a min-cost-flow problem over reliability and fees. Other work quantifies the network's security, anonymity and topological fragility~\cite{tikhomirov2020quantitative,rohrer2019discharged,kappos2021empirical}. Classical algorithms are the standard building blocks: Dijkstra's shortest paths~\cite{dijkstra1959note} and Yen's $k$ loopless shortest paths~\cite{yen1971finding}.
+
+\subsection{Gap}
+Prior work usually optimizes one decision at a time: coin selection, fee estimation \emph{or} routing. Comparisons also tend to use different inputs for each method. PayGraph combines all four decisions in one candidate pool and scores them on a common normalized scale. Every comparison is paired on an identical, seed-reproducible scenario. The ranking follows established multi-objective methods: normalization, Pareto dominance and weighted sums~\cite{miettinen1999nonlinear}.
+
+%=====================================================================
+\section{Problem Formulation}\label{sec:problem}
+%=====================================================================
+A \emph{scenario} is a tuple $\mathcal{S} = (a, U, M, G)$:
+\begin{itemize}
+\item $a$ is the payment amount in satoshis (sat);
+\item $U = \{u_1,\dots,u_n\}$ is the wallet's UTXO set, where each $u_i$ has a value $v_i$, a script type and privacy metadata;
+\item $M$ is the mempool state: a fee-rate distribution, backlog and congestion level;
+\item $G = (V, E)$ is a directed channel graph, where each edge $e$ has available liquidity $\ell_e$, base and proportional fees, latency $\tau_e$ and historical success rate $p_e$.
+\end{itemize}
+
+\subsection{On-chain cost}
+For a selected input set $S \subseteq U$, our size model (in vB) is
+\begin{equation}
+\mathrm{vB}(S) = 11 + \sum_{u\in S} \mathrm{in}(u) + o \cdot \mathrm{out},
+\end{equation}
+where $o$ is the number of outputs. For P2WPKH we use $\mathrm{in}=68$ and $\mathrm{out}=31$, so one input and two outputs give 141~vB. At fee rate $r$, the fee is $f(S)=\lceil r\cdot \mathrm{vB}(S)\rceil$. $S$ is feasible iff
+\begin{equation}
+\textstyle\sum_{u\in S} v_u \;\ge\; a + f(S).
+\end{equation}
+If the change would fall below the 546~sat dust threshold, the change output is dropped and the remainder goes to the fee.
+
+\subsection{Lightning feasibility}
+Before routing, we prune every disabled edge and every edge with $\ell_e < a$. The remaining subgraph $G_a$ contains only edges that can carry the full payment. Each edge's fee $c_e$, risk $1-p_e$ and latency $\tau_e$ are min--max normalized over the edges of $G_a$, giving $\hat c_e,\hat\rho_e,\hat\tau_e\in[0,1]$. The edge weight is then
+\begin{equation}
+w_e = \hat c_e + \lambda\,\hat\rho_e + \mu\,\hat\tau_e .
+\end{equation}
+
+\subsection{Strategy ranking}
+A candidate strategy $s$ is a complete payment: a rail, plus either a UTXO set and fee rate or a route. It has four objectives, all minimized: cost $C_s$, failure risk $F_s=1-P_s$, latency $L_s$ and privacy risk $R_s$. Within one scenario, let $\tilde x_s = (x_s-\min x)/(\max x-\min x)$ for each metric $x$, with $\tilde x_s=0$ when the range is zero. The score is
+\begin{equation}
+\mathrm{score}(s) = w_C \tilde C_s + w_F \tilde F_s + w_L \tilde L_s + w_R \tilde R_s,
+\label{eq:score}
+\end{equation}
+where $\sum w = 1$. Strategy $s$ \emph{Pareto-dominates} $t$ if it is no worse on all four objectives and strictly better on at least one. The recommendation is the feasible candidate with the lowest score. Pareto membership is reported separately and never overrides the user's weights.
+
+\begin{table}[t]
+\caption{Priority profiles (weights in Eq.~\ref{eq:score})}
+\label{tab:profiles}
+\centering
+\begin{tabular}{lcccc}
+\toprule
+Profile & $w_C$ & $w_F$ & $w_L$ & $w_R$ \\
+\midrule
+Balanced & 0.25 & 0.25 & 0.25 & 0.25 \\
+Fee-optimized & 0.55 & 0.15 & 0.15 & 0.15 \\
+Speed-optimized & 0.10 & 0.15 & 0.60 & 0.15 \\
+Reliability-optimized & 0.10 & 0.60 & 0.15 & 0.15 \\
+Privacy-optimized & 0.10 & 0.15 & 0.15 & 0.60 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+%=====================================================================
+\section{System Design and Methodology}\label{sec:method}
+%=====================================================================
+Fig.~\ref{fig:arch} shows the pipeline. One seed drives a single NumPy generator that creates the wallet, mempool and channel graph. Three solvers then run on the same objects. Their outputs are joined into complete candidates and ranked.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw, rounded corners=2pt, minimum height=0.62cm, align=center, inner sep=3pt},
+  arr/.style={-{Stealth[length=2mm]}, thin}]
+\node[box, minimum width=6.4cm, fill=gray!10] (seed) {Payment request + random seed};
+\node[box, below=0.35cm of seed, minimum width=6.4cm] (gen) {Scenario generator: wallet $U$, mempool $M$, graph $G$};
+\node[box, below left=0.45cm and -1.15cm of gen, minimum width=2.0cm] (utxo) {UTXO\\selection};
+\node[box, below=0.45cm of gen, minimum width=2.0cm] (fee) {Dynamic fee\\estimator};
+\node[box, below right=0.45cm and -1.15cm of gen, minimum width=2.0cm] (route) {Route\\search};
+\node[box, below=0.35cm of route, minimum width=2.0cm] (ml) {ML reliability};
+\node[box, below=1.45cm of fee, minimum width=6.4cm] (cand) {Candidate on-chain and Lightning strategies};
+\node[box, below=0.35cm of cand, minimum width=6.4cm, fill=blue!8] (rank) {Normalize $\rightarrow$ Pareto frontier $\rightarrow$ weighted rank $\rightarrow$ explanation};
+\draw[arr] (seed) -- (gen);
+\draw[arr] (gen) -- (utxo); \draw[arr] (gen) -- (fee); \draw[arr] (gen) -- (route);
+\draw[arr] (route) -- (ml);
+\draw[arr] (utxo) |- (cand); \draw[arr] (fee) -- (cand); \draw[arr] (ml) -- (cand.north -| ml);
+\draw[arr] (cand) -- (rank);
+\end{tikzpicture}
+\caption{PayGraph pipeline. All solvers run on the same seeded scenario.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Scenario generation}
+Eight presets fix congestion (low, medium or high), Lightning liquidity (low, medium or high), payment scale ($0.2\times$ to $4\times$ the 250{,}000~sat base), urgency and profile. By default a wallet holds 12 UTXOs totalling 1.5M~sat. The mempool samples 100 fee rates from a log-normal distribution around a congestion-specific median: about 3, 8 and 24~sat/vB for low, medium and high congestion. The channel graph is a 20-node small-world topology with average degree 4 and guaranteed connectivity.
+
+\subsection{UTXO selection}
+\textbf{Greedy} accumulates eligible coins in largest-first, smallest-sufficient or privacy-aware order until the payment plus fee is covered.
+\textbf{Branch-and-Bound (BnB)} searches fee-covered subsets depth-first, pruning branches that cannot reach the target. To stay tractable, it limits search nodes, run time, set size and the number of candidate coins. If a limit stops it before it finds a solution, it falls back to Greedy and says so.
+The \textbf{weighted optimizer} enumerates the same bounded feasible subsets and min--max normalizes four criteria across them: fee, input count, change and privacy risk. It returns the subset minimizing $\alpha\,\text{fee}+\beta\,\text{inputs}+\gamma\,\text{change}+\delta\,\text{privacy}$.
+Privacy risk is a heuristic in $[0,1]$. It combines input linkage, mixing of privacy clusters and script types, the presence of change, and per-input exposure metadata. It is not a complete chain-analysis model.
+
+\subsection{Dynamic fee estimation}
+A logistic model estimates the probability that a transaction confirms within its target number of blocks. Its inputs are the fee rate's percentile in the simulated distribution, congestion level, backlog, transaction size and the target itself. The estimator starts from an urgency-dependent percentile floor: 0.35, 0.55, 0.72 or 0.88 for low, normal, high and urgent payments. From there it returns the \emph{lowest} fee rate whose modelled probability reaches 0.70. As a benchmark, a static estimator always quotes the same fixed rate. Expected confirmation blocks are converted to latency assuming a 10-minute block interval.
+
+\subsection{Lightning route search}
+All four routers search the pruned graph $G_a$.
+\textbf{BFS} minimizes hop count.
+\textbf{Dijkstra} minimizes $\sum w_e$.
+\textbf{K-shortest} uses Yen's algorithm~\cite{yen1971finding}, as implemented in NetworkX~\cite{hagberg2008networkx}, to enumerate the $k\le 10$ cheapest loopless paths.
+\textbf{Min-cost flow} sends one aggregate unit through $G_a$ with $w_e$ as the cost. It does not model multi-part payments.
+Each route's success probability comes either from the ML model (Section~\ref{sec:ml}) or from a deterministic fallback. The fallback multiplies per-channel success rates and adjusts the product for liquidity margin and latency.
+
+\subsection{Ranking and explanation}
+The strategy generator emits several on-chain candidates (one per coin selector) and Lightning candidates (one per distinct route). It rejects infeasible candidates with reasons: insufficient funds, no liquid path, or a fee or rate cap exceeded. It then applies Eq.~\ref{eq:score} under the active profile and marks Pareto-optimal candidates. Finally it produces a natural-language explanation that names the deciding objectives.
+
+%=====================================================================
+\section{Route-Reliability Model}\label{sec:ml}
+%=====================================================================
+We use 14 route-level features:
+\begin{itemize}
+\item payment amount and hop count;
+\item total routing fee and total latency;
+\item mean and minimum channel liquidity, and the ratio of liquidity to payment;
+\item mean node degree and centrality;
+\item mean and minimum channel age;
+\item previous failure rate and mean channel success rate;
+\item a congestion indicator.
+\end{itemize}
+The label (route succeeded or not) is produced by a separate, noisy hidden process from which the features are excluded. The model therefore cannot read the label from its own inputs.
+We generated 5{,}000 routes (56.3\% positive) and split them, stratified, into 60/20/20 train/validation/test sets.
+We trained three models with scikit-learn~\cite{pedregosa2011scikit}:
+\begin{itemize}
+\item logistic regression with standardization;
+\item a random forest of 180 trees with a minimum leaf size of 3;
+\item gradient boosting: XGBoost~\cite{chen2016xgboost} when installed, otherwise scikit-learn's HistGradientBoosting.
+\end{itemize}
+The model is chosen \emph{only} on validation data, using a composite of ROC-AUC, inverse Brier score and F1, so the test split stays untouched until reporting. We also report 3-fold cross-validation, expected calibration error (ECE)~\cite{guo2017calibration} and permutation feature importance.
+
+%=====================================================================
+\section{Implementation}\label{sec:impl}
+%=====================================================================
+The backend has about 5{,}500 lines of Python 3.12+. It uses FastAPI, Pydantic, SQLAlchemy/SQLite, NumPy, SciPy, NetworkX and scikit-learn, in eight layers: core schemas, simulation, algorithms, ML, services, database, API routes and data providers. The frontend has about 2{,}800 lines of TypeScript in Next.js. It visualizes coin selection, fee histograms, the Lightning graph with hop-by-hop animation, Pareto scatter plots and experiment confidence intervals.
+All amounts are integer satoshis.
+Experiments persist per-seed raw results to SQLite before computing aggregates, and they can be exported as CSV or JSON.
+The core simulation services contain no private keys and no signing code. An optional \emph{live test-network mode} is isolated in its own package. It reads a public Esplora explorer and signs with the \texttt{embit} library. It also rejects mainnet keys and mainnet addresses, and it requires explicit confirmation before broadcast. A suite of 35 automated tests covers determinism, UTXO edge cases and fee accounting, routing liquidity, ML lifecycle, scoring, optimizer integration and export. All 35 pass.
+
+%=====================================================================
+\section{Experimental Evaluation}\label{sec:eval}
+%=====================================================================
+\subsection{Setup}
+Every experiment uses seeds 1--30. For each seed, one scenario is generated and \emph{all} compared methods run on it before the next seed. This pairs every comparison and removes input variation between methods. We report the mean $\pm$ the half-width of a 95\% Student-$t$ confidence interval ($n=30$). The default payment is 250{,}000~sat. All experiments ran on a single laptop (Apple Silicon, macOS). The script \texttt{paper/run\_experiments.py} regenerates every number in this section.
+
+\subsection{Coin selection}
+Table~\ref{tab:utxo} compares the three selectors. BnB fulfils its design goal: under low congestion it cuts change from 176{,}697 to 1{,}610~sat, almost an exact match. To get there it spends 3.5 inputs on average, so its fee is $2.2\times$ Greedy's and its privacy risk $2.6\times$. During high congestion this penalty widens in absolute terms: 12{,}809 versus 5{,}807~sat. The weighted optimizer keeps the fee within 2\% of Greedy and still reduces change by 74\%. For large payments (4$\times$ base), which need about five inputs, the weighted optimizer has the lowest fee (3{,}655~sat) and the lowest privacy risk (0.59). All selectors finish in under 1.4~ms.
+
+\begin{table}[t]
+\caption{UTXO selection ($n=30$ seeds, mean $\pm$ 95\% CI)}
+\label{tab:utxo}
+\centering
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabular}{llrrrr}
+\toprule
+Preset & Method & Inputs & Fee (sat) & Change (sat) & Priv. \\
+\midrule
+\multirow{3}{*}{Low cong.} & Greedy & 1.10 & 505$\pm$49 & 176{,}697 & 0.19 \\
+ & BnB & 3.47 & 1{,}127$\pm$144 & 1{,}610 & 0.48 \\
+ & Weighted & 1.37 & 513$\pm$40 & 46{,}433 & 0.20 \\
+\midrule
+\multirow{3}{*}{High cong.} & Greedy & 1.10 & 5{,}807$\pm$569 & 171{,}394 & 0.19 \\
+ & BnB & 3.77 & 12{,}809$\pm$1{,}864 & 1{,}155 & 0.48 \\
+ & Weighted & 1.33 & 5{,}907$\pm$495 & 49{,}008 & 0.19 \\
+\midrule
+\multirow{3}{*}{Large pay.} & Greedy & 4.83 & 3{,}679$\pm$347 & 68{,}035 & 0.63 \\
+ & BnB & 6.40 & 4{,}794$\pm$403 & 626 & 0.62 \\
+ & Weighted & 4.97 & 3{,}655$\pm$316 & 10{,}787 & 0.59 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Fee estimation}
+Under low congestion, the dynamic estimator bid 3.15~sat/vB (444.7~sat for 141~vB). That is 36.9\% below the 5~sat/vB static baseline, while the estimated probability of meeting the target stays at 0.947. Under high congestion the picture reverses. The static bid has an estimated probability of only 0.01 of meeting the target and an expected 9.4 blocks to confirm. The dynamic estimator bids 36.3~sat/vB, with a probability of 0.71 and 3.6 expected blocks. For urgent payments it raises the bid to 40.2~sat/vB, with a probability of 0.79. A fixed fee is therefore wasteful when the mempool is quiet and inadequate when it is congested.
+
+\subsection{Lightning routing}
+Dijkstra on the normalized composite weight returned the same path as min-cost flow and as the first Yen path in all 30 seeds. Compared with hop-minimizing BFS, it lowered the routing fee by 6.7\% (172.7 versus 185.1~sat) and the composite path score from 1.42 to 1.38. Predicted success stayed equal (0.885 versus 0.889). Every router finished in under 0.75~ms on the 20-node graph.
+Fig.~\ref{fig:kshort} shows how quality falls along Yen's ranking: by the fifth path, success has dropped to 0.643 and the fee has risen $2.6\times$. Alternatives are therefore useful as fallbacks, but rarely as first choices.
+Under the default payment size, the low-liquidity preset produced the same paths as the high-liquidity one. The liquidity filter never removed an edge on the chosen paths, which shows that 250k~sat is not enough to stress a 20-node graph with guaranteed connectivity.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.88\columnwidth, height=4.4cm,
+  xlabel={Yen path index $k$}, ylabel={Predicted success},
+  xtick={1,2,3,4,5}, ymin=0.55, ymax=0.95,
+  axis y line*=left, ylabel style={font=\footnotesize}, xlabel style={font=\footnotesize},
+  tick label style={font=\footnotesize}, grid=major, grid style={gray!20}]
+\addplot[blue, thick, mark=*, error bars/.cd, y dir=both, y explicit]
+  coordinates {(1,0.885)+-(0,0.034) (2,0.790)+-(0,0.032) (3,0.734)+-(0,0.034) (4,0.685)+-(0,0.032) (5,0.643)+-(0,0.038)};
+\label{plot:succ}
+\end{axis}
+\begin{axis}[
+  width=0.88\columnwidth, height=4.4cm,
+  ylabel={Routing fee (sat)}, ymin=100, ymax=520, xtick=\empty,
+  axis y line*=right, axis x line=none, ylabel style={font=\footnotesize},
+  tick label style={font=\footnotesize},
+  legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=2, draw=none}]
+\addlegendimage{/pgfplots/refstyle=plot:succ}\addlegendentry{Success}
+\addplot[gray, thick, dashed, mark=square*, error bars/.cd, y dir=both, y explicit]
+  coordinates {(1,172.7)+-(0,37.4) (2,265.4)+-(0,44.0) (3,347.6)+-(0,47.5) (4,404.6)+-(0,45.4) (5,446.9)+-(0,45.1)};
+\addlegendentry{Fee}
+\end{axis}
+\end{tikzpicture}
+\caption{Quality of successive Yen K-shortest paths (low congestion, high liquidity; $n=30$, 95\% CI).}
+\label{fig:kshort}
+\end{figure}
+
+\subsection{PayGraph versus a conventional wallet}
+The baseline models a typical wallet. It pays on-chain only, selects coins largest-first, and always bids a fixed 10~sat/vB. On each scenario, both strategies were scored together in one normalized pool under the balanced profile. Table~\ref{tab:cmp} and Fig.~\ref{fig:fees} summarize the results.
+PayGraph scored better than the baseline in 239 of 240 scenarios. In all 30 seeds of the first seven presets, and 28 of 30 privacy-sensitive seeds, it recommended Lightning. It saved 78.8\%--97.4\% of the baseline fee, with the largest relative saving on small payments (40 versus 1{,}530~sat).
+
+Reliability depended on congestion.
+\begin{itemize}
+\item \textbf{Low congestion.} A 10~sat/vB on-chain payment is very likely to confirm. The chosen Lightning route was \emph{less} reliable, by 9.5--9.8 points: the optimizer accepted some failure risk in exchange for 88\% lower cost and sub-second latency.
+\item \textbf{High congestion.} The fixed fee rarely confirms within the target, and PayGraph gains 88.9 points of success.
+\item \textbf{Large payments.} Greedy needs about five linked inputs, so moving to Lightning cuts privacy risk by 46.1 points.
+\end{itemize}
+Generating and ranking eight candidates took 3.7--5.6~ms per scenario on average.
+
+\begin{table}[t]
+\caption{PayGraph vs.\ traditional wallet, per preset ($n=30$). Positive deltas favour PayGraph. Success in percentage points (pp).}
+\label{tab:cmp}
+\centering
+\setlength{\tabcolsep}{2.6pt}
+\begin{tabular}{lrrrr}
+\toprule
+Preset & Wins & Fee saved & $\Delta$Success & $\Delta$Privacy \\
+\midrule
+Low cong., high liq. & 30/30 & 88.2$\pm$2.8\% & $-$9.8$\pm$3.3 & 1.3$\pm$2.2 \\
+Low cong., low liq. & 30/30 & 88.2$\pm$2.7\% & $-$9.5$\pm$3.1 & 1.1$\pm$2.3 \\
+High cong., high liq. & 30/30 & 87.4$\pm$2.6\% & 88.9$\pm$2.8 & 1.1$\pm$2.2 \\
+High cong., low liq. & 30/30 & 87.0$\pm$2.7\% & 89.1$\pm$2.8 & 0.9$\pm$2.3 \\
+Small payment & 30/30 & 97.4$\pm$0.6\% & 4.2$\pm$4.4 & $-$0.4$\pm$1.3 \\
+Large payment & 30/30 & 81.7$\pm$4.7\% & 7.4$\pm$4.6 & 46.1$\pm$4.2 \\
+Urgent payment & 30/30 & 87.4$\pm$2.6\% & 88.9$\pm$2.8 & 1.1$\pm$2.2 \\
+Privacy-sensitive & 29/30 & 78.8$\pm$14.5\% & 5.5$\pm$4.0 & 2.0$\pm$1.9 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=\columnwidth, height=4.8cm, ybar, bar width=6pt,
+  ymode=log, log origin=infty, ymin=20, ymax=8000,
+  ylabel={Mean fee (sat, log)}, ylabel style={font=\footnotesize},
+  symbolic x coords={LowHi,LowLo,HighHi,HighLo,Small,Large,Urgent,Priv},
+  xticklabels={Low/H,Low/L,High/H,High/L,Small,Large,Urgent,Privacy},
+  xtick=data, x tick label style={font=\scriptsize, rotate=30, anchor=east},
+  tick label style={font=\footnotesize},
+  legend style={font=\scriptsize, at={(0.5,1.03)}, anchor=south, legend columns=2, draw=none},
+  grid=major, grid style={gray!20}, enlarge x limits=0.08]
+\addplot[fill=gray!55, draw=gray!80] coordinates {(LowHi,1594.7) (LowLo,1594.7) (HighHi,1594.7) (HighLo,1594.7) (Small,1530.0) (Large,4303.3) (Urgent,1594.7) (Priv,1594.7)};
+\addplot[fill=blue!60, draw=blue!80] coordinates {(LowHi,185.0) (LowLo,184.9) (HighHi,199.6) (HighLo,205.7) (Small,39.7) (Large,765.5) (Urgent,199.6) (Priv,321.3)};
+\legend{Traditional wallet, PayGraph}
+\end{axis}
+\end{tikzpicture}
+\caption{Mean total fee per preset (log scale, $n=30$ each).}
+\label{fig:fees}
+\end{figure}
+
+\subsection{Ablation of the objective}
+Table~\ref{tab:abl} varies the weight vector. Under low congestion, a cost-only objective picks routes that are 11.4\% cheaper, but their failure risk is 3.9 points higher and their latency 19\% higher. Removing the privacy term changes little in this preset. Under the privacy-sensitive preset, the full system reaches the lowest privacy risk (0.165, against 0.179 and 0.183). In 2 of 30 seeds it does so by choosing an on-chain payment, which raises mean cost and latency. That cost is visible to the user and is the intended trade-off.
+
+\begin{table}[t]
+\caption{Objective ablation: metrics of the winning strategy ($n=30$)}
+\label{tab:abl}
+\centering
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{llrrrr}
+\toprule
+Preset & Objective & Cost & Lat.\,(ms) & Fail. & Priv. \\
+\midrule
+\multirow{3}{*}{Low cong.} & Full (balanced) & 185.0 & 96.8 & 0.108 & 0.173 \\
+ & No privacy & 190.0 & 99.1 & 0.106 & 0.177 \\
+ & Cost only & 163.9 & 115.4 & 0.147 & 0.183 \\
+\midrule
+\multirow{3}{*}{Privacy} & Full (privacy) & 321.3 & 27{,}480 & 0.093 & 0.165 \\
+ & No privacy & 205.6 & 101.4 & 0.098 & 0.179 \\
+ & Cost only & 163.9 & 115.4 & 0.145 & 0.183 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Route-reliability model}
+Table~\ref{tab:ml} reports held-out test metrics ($n_{\text{test}}=1{,}000$). Logistic regression scored best on validation and was selected. Its test ROC-AUC is 0.794 and its ECE 0.040, so its probabilities are well calibrated enough to feed the failure term of Eq.~\ref{eq:score} directly. Its 3-fold cross-validated ROC-AUC is $0.764\pm0.016$. In this environment XGBoost was not installed, so HistGradientBoosting stood in for it.
+Permutation importance ranks hop count first (0.62), then the ratio of liquidity to payment (0.24) and total latency (0.05). This matches the intuition that each extra hop adds an independent failure point.
+
+\begin{table}[t]
+\caption{Route-success classifiers on held-out synthetic test data}
+\label{tab:ml}
+\centering
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrrrr}
+\toprule
+Model & ROC-AUC & F1 & Acc. & Brier & ECE \\
+\midrule
+\textbf{Logistic Regression} & \textbf{0.794} & \textbf{0.763} & \textbf{0.727} & \textbf{0.184} & \textbf{0.040} \\
+Random Forest & 0.787 & 0.752 & 0.720 & 0.188 & 0.048 \\
+HistGradientBoosting & 0.763 & 0.736 & 0.699 & 0.199 & 0.048 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Live test-network validation}\label{sec:testnet}
+To check the size model against real serialization, we broadcast two Branch-and-Bound-selected payments of 2{,}500 and 10{,}000~sat on Mutinynet, a public Bitcoin signet. Each had one P2WPKH input and two outputs, at 1~sat/vB. In both cases the predicted size (141~vB) equalled the signed transaction's actual virtual size, and the fee paid (141~sat) matched the estimate exactly. Two transactions of one shape only validate the model for that template. Multi-input, Taproot and legacy cases still need on-network validation.
+
+%=====================================================================
+\section{Discussion and Limitations}\label{sec:discussion}
+%=====================================================================
+\textbf{No universal winner.} The results support the research premise. BnB is best when the goal is to avoid change, and Greedy or the weighted optimizer when the goal is a low fee. Lightning dominates for cost and latency. In calm markets, however, it gives up some reliability to on-chain payments. The fixed-fee baseline is adequate only when the mempool is quiet.
+
+\textbf{Threats to validity.}
+\begin{itemize}
+\item \emph{Synthetic data.} Wallets, fee distributions, channel balances and failure labels are configurable assumptions, not ground truth from the live network. The ML results measure generalization within one synthetic generator.
+\item \emph{Comparison with the baseline.} Every scenario provides a liquid Lightning path, so the platform can always choose the cheaper rail. A wallet without channels would see only the on-chain gains: the coin-selection and fee results. The baseline's 10~sat/vB is one point on a continuum. Its rate is adjustable in the dashboard, and a lower rate narrows the fee gap but widens the reliability gap under congestion.
+\item \emph{Simplified models.} The vB model uses average script templates. Privacy risk is a heuristic. Min-cost flow sends a single aggregate unit rather than multi-part payments~\cite{pickhardt2021optimally}.
+\item \emph{Normalized scores.} Scores are comparable within a scenario, not across scenarios.
+\end{itemize}
+
+\textbf{Future work.} Natural next steps are:
+\begin{itemize}
+\item replaying historical mempool snapshots and public Lightning graph data;
+\item multi-part payments with probabilistic liquidity bounds;
+\item larger graphs that stress the liquidity filter;
+\item a privacy measure grounded in clustering heuristics~\cite{meiklejohn2013fistful,kappos2021empirical};
+\item validation over many more test-network transactions of varied shapes.
+\end{itemize}
+
+%=====================================================================
+\section{Conclusion}\label{sec:conclusion}
+%=====================================================================
+PayGraph treats a Bitcoin payment as one multi-objective decision over rail, coins, fee and route. It evaluates every method on identical, seed-reproducible scenarios. Across 240 paired scenarios it outscored a conventional fixed-fee, largest-first wallet in 239. It cut fees by 79\%--97\% and exposed where the gains cost reliability or privacy. Its calibrated route-reliability model and its test-network validation of the size model support using its estimates as decision inputs. The framework, experiment script and data generators are released so that others can reproduce and extend these results.
+
+\begin{thebibliography}{99}
+\bibitem{nakamoto2008bitcoin} S.~Nakamoto, ``Bitcoin: A peer-to-peer electronic cash system,'' 2008. [Online]. Available: https://bitcoin.org/bitcoin.pdf
+\bibitem{poon2016lightning} J.~Poon and T.~Dryja, ``The Bitcoin Lightning Network: Scalable off-chain instant payments,'' White paper, 2016.
+\bibitem{bip141} E.~Lombrozo, J.~Lau, and P.~Wuille, ``Segregated Witness (consensus layer),'' Bitcoin Improvement Proposal 141, 2015.
+\bibitem{easley2019mining} D.~Easley, M.~O'Hara, and S.~Basu, ``From mining to markets: The evolution of bitcoin transaction fees,'' \emph{J. Financial Economics}, vol.~134, no.~1, pp.~91--109, 2019.
+\bibitem{moser2015trends} M.~M\"oser and R.~B\"ohme, ``Trends, tips, tolls: A longitudinal study of Bitcoin transaction fees,'' in \emph{Financial Cryptography and Data Security Workshops}, LNCS vol.~8976, Springer, 2015, pp.~19--33.
+\bibitem{erhardt2016evaluation} M.~Erhardt, ``An evaluation of coin selection strategies,'' Master's thesis, Karlsruhe Institute of Technology, 2016.
+\bibitem{meiklejohn2013fistful} S.~Meiklejohn \emph{et al.}, ``A fistful of bitcoins: Characterizing payments among men with no names,'' in \emph{Proc. ACM Internet Measurement Conf. (IMC)}, 2013, pp.~127--140.
+\bibitem{pickhardt2021optimally} R.~Pickhardt and S.~Richter, ``Optimally reliable \& cheap payment flows on the Lightning Network,'' arXiv:2107.05322, 2021.
+\bibitem{tikhomirov2020quantitative} S.~Tikhomirov, P.~Moreno-Sanchez, and M.~Maffei, ``A quantitative analysis of security, anonymity and scalability for the Lightning Network,'' in \emph{Proc. IEEE European Symp. Security and Privacy Workshops (EuroS\&PW)}, 2020, pp.~387--396.
+\bibitem{rohrer2019discharged} E.~Rohrer, J.~Malliaris, and F.~Tschorsch, ``Discharged payment channels: Quantifying the Lightning Network's resilience to topology-based attacks,'' in \emph{Proc. IEEE EuroS\&PW}, 2019, pp.~347--356.
+\bibitem{kappos2021empirical} G.~Kappos \emph{et al.}, ``An empirical analysis of privacy in the Lightning Network,'' in \emph{Financial Cryptography and Data Security (FC)}, LNCS vol.~12674, Springer, 2021, pp.~167--186.
+\bibitem{dijkstra1959note} E.~W.~Dijkstra, ``A note on two problems in connexion with graphs,'' \emph{Numerische Mathematik}, vol.~1, pp.~269--271, 1959.
+\bibitem{yen1971finding} J.~Y.~Yen, ``Finding the $k$ shortest loopless paths in a network,'' \emph{Management Science}, vol.~17, no.~11, pp.~712--716, 1971.
+\bibitem{miettinen1999nonlinear} K.~Miettinen, \emph{Nonlinear Multiobjective Optimization}. Boston, MA: Kluwer Academic, 1999.
+\bibitem{hagberg2008networkx} A.~A.~Hagberg, D.~A.~Schult, and P.~J.~Swart, ``Exploring network structure, dynamics, and function using NetworkX,'' in \emph{Proc. 7th Python in Science Conf. (SciPy)}, 2008, pp.~11--15.
+\bibitem{pedregosa2011scikit} F.~Pedregosa \emph{et al.}, ``Scikit-learn: Machine learning in Python,'' \emph{J. Machine Learning Research}, vol.~12, pp.~2825--2830, 2011.
+\bibitem{chen2016xgboost} T.~Chen and C.~Guestrin, ``XGBoost: A scalable tree boosting system,'' in \emph{Proc. 22nd ACM SIGKDD}, 2016, pp.~785--794.
+\bibitem{guo2017calibration} C.~Guo, G.~Pleiss, Y.~Sun, and K.~Q.~Weinberger, ``On calibration of modern neural networks,'' in \emph{Proc. 34th Int. Conf. Machine Learning (ICML)}, 2017, pp.~1321--1330.
+\end{thebibliography}
+
+\end{document}
