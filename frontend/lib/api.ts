@@ -82,9 +82,9 @@ export const fmt = {
 
 // Tie-break order when several algorithms return an equally scored route: prefer the
 // cost-aware searches over BFS, which only minimises hop count.
-const ALGORITHM_PRIORITY = ["dijkstra", "min_cost_flow", "k_shortest", "bfs"];
+const ALGORITHM_PRIORITY = ["paygraph_up", "multipart_mcf", "dijkstra", "min_cost_flow", "k_shortest", "bfs"];
 const priority = (algorithm: string) => { const i = ALGORITHM_PRIORITY.findIndex((a) => algorithm.startsWith(a)); return i < 0 ? ALGORITHM_PRIORITY.length : i; };
-const ALGORITHM_NAMES: Record<string, string> = { bfs: "BFS (fewest hops)", dijkstra: "Dijkstra", min_cost_flow: "Min-cost flow" };
+const ALGORITHM_NAMES: Record<string, string> = { bfs: "BFS (fewest hops)", dijkstra: "Dijkstra", min_cost_flow: "Min-cost flow (single path)", paygraph_up: "PayGraph-UP (uncertainty-priced)", multipart_mcf: "Multi-part payment (MPP)" };
 export const algorithmName = (algorithm: string) => { const [base, n] = algorithm.split(":"); return base === "k_shortest" ? `K-shortest #${n}` : ALGORITHM_NAMES[base] ?? base.replaceAll("_", " "); };
 export const routePathKey = (r: RouteCandidate) => r.channel_ids.join(">");
 
